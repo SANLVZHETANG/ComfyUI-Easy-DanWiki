@@ -838,6 +838,116 @@ function searchTags(term) {
 	return out;
 }
 
+/* ---- logic gate (v0.4.9): s:/search:/搜: opens boolean mode ------------
+   s:A B = AND · s:A|B = OR · s:A -B = NOT(词首) · neck*/*neck = 锚定.
+   Word-start only, full-width colon accepted, and a term that walks toward
+   an existing listed tag (tag mode) auto-routes OUT of the gate, so real
+   tags are never hijacked (user data: exactly one s:-prefixed tag exists). */
+const GATE_RE = /^(?:s|search|搜)[:：]([\s\S]*)$/i;
+let _sTags = null;
+function sTagPrefixHit(s) {
+	if (!_sTags) {
+		_sTags = [];
+		for (const t of index.tags) {
+			const n = t.name.toLowerCase();
+			if (n.startsWith("s:")) _sTags.push(n);
+		}
+	}
+	const q = s.toLowerCase();
+	for (const n of _sTags) if (n.startsWith(q)) return true;
+	return false;
+}
+function gateProbe(term) {
+	if (Config.get("logicGate", "true") === "false") return null;
+	const m = GATE_RE.exec(term.trim());
+	if (!m) return null;
+	const body = m[1].trim();
+	if (!body) return null; // bare s: keeps tag mode (and s:xxx tags never hijack)
+	if (sTagPrefixHit(term.trim())) return null; // walking toward a real s:-tag
+	return { body };
+}
+function parseGate(body) {
+	/* returns { groups:[[anchor]], error } — OR splits groups, within a group
+	   space-terms AND; a head '-' flips that single anchor to NOT; 'x*'
+	   anchors the name to the prefix, '*x' to the suffix ==================== */
+	const groups = [];
+	for (const g of body.split("|")) {
+		const toks = g.trim().split(/\s+/).filter(Boolean);
+		if (!toks.length) continue;
+		const anchors = [];
+		for (const t0 of toks) {
+			let t = t0, not = false, prefix = false, suffix = false;
+			if (t.length > 1 && t.startsWith("-")) { not = true; t = t.slice(1); }
+			if (t.endsWith("*")) { if (t.length < 2) return { error: "锚为空（不能只有 *）" }; prefix = true; t = t.slice(0, -1); }
+			if (t.startsWith("*")) { if (t.length < 2) return { error: "锚为空（不能只有 *）" }; suffix = true; t = t.slice(1); }
+			if (!t || t === "*" || t === "-") return { error: "锚为空（不能只有 - 或 *）" };
+			anchors.push({ not, raw: t, prefix, suffix });
+		}
+		groups.push(anchors);
+	}
+	if (!groups.length) return { error: "逻辑检索：`|` 两端都要有词" };
+	if (groups.every((g) => g.every((a) => a.not)))
+		return { error: "逻辑检索：需至少一个正向词（单独排空没有意义）" };
+	return { groups, error: null };
+}
+function gateAnchorField(c, a) {
+	/* does an anchor hit the name/alias fields of one cached tag? CJK walks
+	   the zh fields as a subsequence, latin walks name/alias; plain latin also
+	   hits aliases — anchored latin is name-only (tighter on purpose) ===== */
+	const t = a.raw.toLowerCase();
+	const cjk = hasCJK(t);
+	if (!cjk) {
+		if (a.prefix) return c.ln.startsWith(t);
+		if (a.suffix) return c.ln.endsWith(t);
+		return c.ln.includes(t);
+	}
+	return isSubsequence(t, c.zh0) || isSubsequence(t, c.zhl?.[0] || "");
+}
+function gateAnchorAlias(c, a) {
+	if (hasCJK(a.raw)) return false; // zh-anchor sets carry alias zhs too
+	const t = a.raw.toLowerCase();
+	for (const al of c.alLow) if (al && al.includes(t)) return true;
+	return false;
+}
+function booleanQuery(body) {
+	/* synchronous full evaluation: field anchors from the match cache, body
+	   anchors from bodySearch once per anchor, OR-union AND-intersection.
+	   Returns { error } or { list:[{tag, matchType:"logic"}] } ============== */
+	const q = parseGate(body);
+	if (q.error) return { error: q.error };
+	if (!index || !index.tags.length) return { list: [] };
+	if (!_mc) buildMatchCache();
+	const tags = index.tags;
+	const out = [];
+	let worst = null;
+	for (let i = 0; i < tags.length; i++) {
+		const c = _mc[i];
+		let groupHit = false;
+		for (const anchors of q.groups) {
+			let g = true;
+			for (const a of anchors) {
+				const fieldHit = gateAnchorField(c, a) || gateAnchorAlias(c, a);
+				if (a.not) { if (fieldHit) { g = false; break; } continue; }
+				if (!fieldHit) {
+					let bs = a._bs;
+					if (bs === undefined) {
+						const bsSet = new Set(bodySearch(a.raw).map((h) => h.tag.name.toLowerCase()));
+						a._bs = bsSet;
+					}
+					if (!a._bs.has(c.ln)) { g = false; break; }
+				}
+			}
+			if (g) { groupHit = true; break; }
+		}
+		if (groupHit) out.push({ tag: tags[i], matchType: "logic" });
+	}
+	if (PERF_ON) Perf.push({ term: "GATE " + body, ms: pr1(performance.now()), hits: out.length, fuzzy: false, seg: { scan: 0, sort: 0, fuzzyBody: 0 } });
+	out.sort((x, y) => y.tag.post_count - x.tag.post_count);
+	const cap = Math.max(3, Config.getNum("maxCount", 30));
+	if (out.length > cap) worst = out.length;
+	return { list: out.slice(0, cap), total: out.length, dropped: 0 };
+}
+
 /* ---- caret helper (reused mirror div to avoid per-keystroke DOM churn) ---- */
 let _caretMirror = null;
 let _caretSpan = null;
@@ -977,6 +1087,10 @@ function refreshAllInstances() {
 
 /* shared query pipeline (real popup + styler lab use this exact path) */
 function runQuery(term, word) {
+	// v0.4.9 logic gate: the 搜索试验台 rides this entry (同一管线); boolean
+	// results and parser errors come back through the same shape
+	const _gate = gateProbe(term);
+	if (_gate) return booleanQuery(_gate.body);
 	const t0 = performance.now();
 	const _pt0 = PERF_ON ? t0 : 0;
 	let results = searchTags(word);
@@ -1857,6 +1971,21 @@ class DBTagsAutoComplete {
 		// legacy '[' brackets are ignored (phrase-exact mode removed); search is plain substring now
 		const term = token.raw.replace(/\[|\]/g, "").trim();
 		const word = term.replace(/\s+/g, "_");
+		// v0.4.9 logic gate: boolean mode skips phase1/2 (booleanQuery does its
+		// own body scan synchronously); renderResults keeps applyLimit/limits
+		this._gateActive = false;
+		const _gate = gateProbe(term);
+		if (_gate) {
+			this._gateActive = true;
+			const r = booleanQuery(_gate.body);
+			if (r.error) {
+				this.#showEmpty(r.error);
+				return;
+			}
+			if (r.list && r.list.length) this._highlightTerms = [];
+			this.#renderResults(r.list, term, word, seq);
+			return;
+		}
 		// terms used to highlight matches in the wiki panel
 		this._highlightTerms = term ? [term] : [];
 		this._querySeq = (this._querySeq || 0) + 1;
@@ -1922,6 +2051,12 @@ class DBTagsAutoComplete {
 		const { list, total, dropped, minPc } = applyLimit(results, term);
 		if (!list.length) {
 			if (!total) {
+				// logic gate: an explicit query always gets a status line —
+				// quietLen and the body-phrase hint must not swallow it
+				if (this._gateActive) {
+					this.#showEmpty("逻辑检索无匹配");
+					return;
+				}
 				// v0.4.8 quiet: prose typing - a long cursor term with zero hits
 				// closes the panel entirely instead of nagging 无匹配 or the
 				// body-phrase hint every keystroke (user: 写小作文一直弹无匹配)
@@ -2154,6 +2289,8 @@ const SETTING_DEFS = {
 	pyMinLen: 4,
 	fuzzy: "always",
 	quietLen: "10",       // v0.4.8: 0-hit terms at/above this length close the panel entirely (prose typing silence)
+	logicGate: "true",    // v0.4.9: s:/search:/搜: opens boolean mode (AND space | OR - NOT anchored via *)
+	focusOnlyPrompt: "false", // v0.4.9: strict fallback mode - only factory-managed prompt widgets get the completion
 	showWiki: "true",
 	showSummary: "true",
 	showImage: "true",
@@ -3652,6 +3789,8 @@ const HELP = {
 	aliasTable: "由 LLM 根据英文 tag 与 wiki 正文生成的可能结果。",
 	fuzzy: "始终 —— 始终显示匹配到的 WIKI 正文内容。\n兜底 —— 未匹配到中文名称与别名时匹配 WIKI 正文。\n关闭 —— 始终不匹配 WIKI 正文。",
 	quietLen: "写长句/段落时的静音阈值：无命中且光标处字符串达到该字符数，就完全不弹联想（含无匹配提示），命中正常弹。0＝关。",
+	logicGate: "s:/search:/搜:（全角冒号也认）进入逻辑检索：空格=且（A B）、| =或（A|B）、词首减号=排除（A -B）、词尾星=前缀锚（neck*）、词首星=后缀锚（*neck）。\n只在词首生效；把字面朝已收录 tag 打（如 s:p_little_knight）会自动走普通检索，不会误开门。",
+	focusOnlyPrompt: "严格兜底：联想只保留在原生 prompt 组件上，其余多行文本框全部不启用。适合写注释/小作文的场景，代价是个别自建 prompt 框也要失去联想。",
 	showSummary: "是否显示释义。",
 	hudWiki: "是否显示释义。",
 	hudOpacity: "独立于候选词窗的透明度。",
@@ -4260,6 +4399,8 @@ class Styler {
 			this.#boolRow("转义括号", "escParens", "true", "插入时 star_(sky) → star \\(sky\\)，防止括号被权重语法吞掉"),
 			// v0.4.8: prose-silence threshold (user wording 超出字符数后关闭匹配)
 			this.#comboRow("超出字符数后关闭匹配", "quietLen", [["0", "关"], ["6", "6 字符"], ["8", "8 字符"], ["10", "10 字符"], ["12", "12 字符"], ["16", "16 字符"], ["24", "24 字符"]], "10"),
+			this.#boolRow("逻辑检索", "logicGate", "true", "输入 s:/search:/搜: 进入布尔查询：空格=且，| =或，词首 -=排除，词尾 * 前缀锚定（neck*）、词首 * 后缀锚定（*neck）。只在词首生效；朝已收录 tag 打的字面会自动走正常检索。"),
+			this.#boolRow("仅 prompt 框启用兜底", "focusOnlyPrompt", "false", "严格模式：只给原生 prompt 组件保留联想，其它多行文本框（自建 prompt、注释、画布小框）一律不启用。代价：少数不走原生构造的第三方 prompt 框会失去联想。"),
 			this.#boolRow("插入去下划线", "insNoUnder", "true", "插入时 cat_ears → cat ears"),
 			this.#boolRow("列表去下划线", "showNoUnder", "false", "仅显示层：候选列表与面板标题用空格，插入和匹配仍用下划线"),
 		);
@@ -4665,7 +4806,14 @@ class Styler {
 		}
 		const word = term.replace(/\s+/g, "_");
 		const _lt0 = performance.now();
-		const { list, total, dropped, minPc } = runQuery(term, word);
+		const rq = runQuery(term, word);
+		if (rq.error) {
+			this.labList.replaceChildren($el("div.dbtags-ac-empty", { textContent: rq.error }));
+			this.labStats.textContent = "逻辑检索错误";
+			this._labItems = [];
+			return;
+		}
+		const { list, total, dropped, minPc } = rq;
 		const _ltMs = pr1(performance.now() - _lt0);
 		this._labItems = list;
 		if ((this._labSel || 0) >= list.length) this._labSel = 0;
@@ -4918,7 +5066,7 @@ app.registerExtension({
 			if (inputData[1]?.multiline) {
 				const config = inputData[1]?.["pysssss.autocomplete"];
 				const id = `${node.comfyClass}.${inputName}`;
-				const skip = config === false || SKIP_WIDGETS.has(id);
+				const skip = config === false || SKIP_WIDGETS.has(id) || isNoteType(node);
 				const inputEl = r.widget.inputEl ?? r.widget.element;
 				if (inputEl) {
 					if (skip) {
@@ -4942,6 +5090,15 @@ app.registerExtension({
 			return r;
 		};
 
+/* v0.4.9: prose hosts - notes/comments stay completion-free. Word-boundary
+   on "note(s)" so "notebook"-样式 names are safe; easy-show/display variants
+   live outside litegraph naming so they get their own alternatives. */
+const NOTE_NODE_RE = /notes?\b|markdownnote|showanything|show_anything|displayanything|display_any/i;
+function isNoteType(n) {
+	const c = n?.comfyClass || n?.type || "";
+	return !!(c && NOTE_NODE_RE.test(c));
+}
+
 		// Universal attach safety-net. Subgraph / "merged CLIPTextEncode" nodes and
 		// many custom nodes build their prompt <textarea> OUTSIDE ComfyWidgets.STRING
 		// (or only lazily once expanded), so the precise factory hook above misses
@@ -4951,6 +5108,18 @@ app.registerExtension({
 		document.addEventListener("focusin", (e) => {
 			const t = e.target;
 			if (!t || t.tagName !== "TEXTAREA" || t._dbtagsAC) return;
+			// v0.4.9: strict mode - only factory-managed widgets keep the completion;
+			// late-built/canvas textareas (notes, self-made inputs) stay untouched
+			if (Config.get("focusOnlyPrompt", "false") === "true" && !t._dbtagsWidget) return;
+			// v0.4.9: prose hosts must never power completion (写小作文弹联想) -
+			// Vue widget containers carry data-node-id, map it back to the node
+			const _docNode = t.closest?.("[data-node-id]");
+			if (_docNode) {
+				try {
+					const _gn = app?.graph?.getNodeById?.(Number(_docNode.getAttribute("data-node-id")));
+					if (isNoteType(_gn)) { t._dbtagsACOptOut = true; return; }
+				} catch { /* graph api drift - fall through */ }
+			}
 			// respect an author's opt-out / SKIP that the factory already marked
 			if (t._dbtagsACOptOut) return;
 			// never power our own UI (the styler JSON import box is a <textarea>)
