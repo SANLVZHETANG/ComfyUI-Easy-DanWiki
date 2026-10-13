@@ -1922,6 +1922,14 @@ class DBTagsAutoComplete {
 		const { list, total, dropped, minPc } = applyLimit(results, term);
 		if (!list.length) {
 			if (!total) {
+				// v0.4.8 quiet: prose typing - a long cursor term with zero hits
+				// closes the panel entirely instead of nagging 无匹配 or the
+				// body-phrase hint every keystroke (user: 写小作文一直弹无匹配)
+				const ql = parseInt(Config.get("quietLen", "10"), 10) || 0;
+				if (ql > 0 && term.length >= ql) {
+					this.#hide();
+					return;
+				}
 				if (this._bodyPending) {
 					// keep the box open with a hint; phase 2 replaces or hides it
 					this.#showEmpty("无匹配 — 正在检索 wiki 正文…");
@@ -2145,6 +2153,7 @@ const SETTING_DEFS = {
 	pyMode: "zh-first",
 	pyMinLen: 4,
 	fuzzy: "always",
+	quietLen: "10",       // v0.4.8: 0-hit terms at/above this length close the panel entirely (prose typing silence)
 	showWiki: "true",
 	showSummary: "true",
 	showImage: "true",
@@ -3642,6 +3651,7 @@ const HELP = {
 	widthMode: "撑开 —— 宽度设置为候选列表中最长候选词的宽度。\n固定 —— 长度为固定数值。",
 	aliasTable: "由 LLM 根据英文 tag 与 wiki 正文生成的可能结果。",
 	fuzzy: "始终 —— 始终显示匹配到的 WIKI 正文内容。\n兜底 —— 未匹配到中文名称与别名时匹配 WIKI 正文。\n关闭 —— 始终不匹配 WIKI 正文。",
+	quietLen: "写长句/段落时的静音阈值：无命中且光标处字符串达到该字符数，就完全不弹联想（含无匹配提示），命中正常弹。0＝关。",
 	showSummary: "是否显示释义。",
 	hudWiki: "是否显示释义。",
 	hudOpacity: "独立于候选词窗的透明度。",
@@ -4248,6 +4258,8 @@ class Styler {
 			this.#sliderRow("拼音最小长度", "pyMinLen", 1, 12, 4),
 			this.#comboRow("正文匹配", "fuzzy", [["always", "始终"], ["fallback", "兜底"], ["off", "关"]], "always"),
 			this.#boolRow("转义括号", "escParens", "true", "插入时 star_(sky) → star \\(sky\\)，防止括号被权重语法吞掉"),
+			// v0.4.8: prose-silence threshold (user wording 超出字符数后关闭匹配)
+			this.#comboRow("超出字符数后关闭", "quietLen", [["0", "关"], ["6", "6 字符"], ["8", "8 字符"], ["10", "10 字符"], ["12", "12 字符"], ["16", "16 字符"], ["24", "24 字符"]], "10"),
 			this.#boolRow("插入去下划线", "insNoUnder", "true", "插入时 cat_ears → cat ears"),
 			this.#boolRow("列表去下划线", "showNoUnder", "false", "仅显示层：候选列表与面板标题用空格，插入和匹配仍用下划线"),
 		);
