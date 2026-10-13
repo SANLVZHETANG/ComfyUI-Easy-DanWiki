@@ -839,10 +839,11 @@ function searchTags(term) {
 }
 
 /* ---- logic gate (v0.4.9): s:/search:/搜: opens boolean mode ------------
-   s:A B = AND · s:A|B = OR · s:A -B = NOT(词首) · neck*/*neck = 锚定.
-   Word-start only, full-width colon accepted, and a term that walks toward
-   an existing listed tag (tag mode) auto-routes OUT of the gate, so real
-   tags are never hijacked (user data: exactly one s:-prefixed tag exists). */
+   s:A B = AND · s:A|B = OR · s:A -B = NOT(词首) · 前缀锚定用词尾星（neck 星），
+   后缀锚定用词首星（星 neck）。Word-start only, full-width colon accepted, and
+   a term that walks toward an existing listed tag (tag mode) auto-routes OUT
+   of the gate, so real tags are never hijacked (user data: exactly one
+   s:-prefixed tag exists). */
 const GATE_RE = /^(?:s|search|搜)[:：]([\s\S]*)$/i;
 let _sTags = null;
 function sTagPrefixHit(s) {
