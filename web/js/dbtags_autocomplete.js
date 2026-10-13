@@ -1982,6 +1982,11 @@ class DBTagsAutoComplete {
 				this.#showEmpty(r.error);
 				return;
 			}
+			this._querySeq = (this._querySeq || 0) + 1;
+			const seq = this._querySeq;
+			clearTimeout(this._bodyTimer);
+			this._bodyTimer = null;
+			this._bodyPending = false;
 			if (r.list && r.list.length) this._highlightTerms = [];
 			this.#renderResults(r.list, term, word, seq);
 			return;
