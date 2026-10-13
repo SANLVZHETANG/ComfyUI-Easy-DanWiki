@@ -838,20 +838,21 @@ function searchTags(term) {
 	return out;
 }
 
-/* ---- logic gate (v0.4.9): s:/search:/搜: opens boolean mode ------------
-   s:A B = AND · s:A|B = OR · s:A -B = NOT(词首) · 前缀锚定用词尾星（neck 星），
-   后缀锚定用词首星（星 neck）。Word-start only, full-width colon accepted, and
-   a term that walks toward an existing listed tag (tag mode) auto-routes OUT
-   of the gate, so real tags are never hijacked (user data: exactly one
-   s:-prefixed tag exists). */
-const GATE_RE = /^(?:s|search|搜)[:：]([\s\S]*)$/i;
+/* ---- logic gate (v0.4.9): sc:/search:/搜: opens boolean mode ------------
+   Uses WORDS, not symbols (user ruled out the symbol version): and=且 / or=或
+   / not=排除词，相邻即且。Prefix anchoring with a word-tail star（词尾星），
+   suffix anchoring with a word-head star（词首星）。Word-start only, full-width
+   colon accepted, and a term that walks toward an existing listed tag (tag
+   mode) auto-routes OUT of the gate, so real tags are never hijacked. */
+const GATE_RE = /^(?:sc|search|搜)[:：]([\s\S]*)$/i;
 let _sTags = null;
 function sTagPrefixHit(s) {
 	if (!_sTags) {
 		_sTags = [];
 		for (const t of index.tags) {
 			const n = t.name.toLowerCase();
-			if (n.startsWith("s:")) _sTags.push(n);
+			// sc:/search:/搜: are gates; an existing s:/sc:-prefixed tag still wins
+			if (n.startsWith("s:") || n.startsWith("sc:")) _sTags.push(n);
 		}
 	}
 	const q = s.toLowerCase();
@@ -868,27 +869,33 @@ function gateProbe(term) {
 	return { body };
 }
 function parseGate(body) {
-	/* returns { groups:[[anchor]], error } — OR splits groups, within a group
-	   space-terms AND; a head '-' flips that single anchor to NOT; 'x*'
-	   anchors the name to the prefix, '*x' to the suffix ==================== */
-	const groups = [];
-	for (const g of body.split("|")) {
-		const toks = g.trim().split(/\s+/).filter(Boolean);
-		if (!toks.length) continue;
-		const anchors = [];
-		for (const t0 of toks) {
-			let t = t0, not = false, prefix = false, suffix = false;
-			if (t.length > 1 && t.startsWith("-")) { not = true; t = t.slice(1); }
-			if (t.endsWith("*")) { if (t.length < 2) return { error: "锚为空（不能只有 *）" }; prefix = true; t = t.slice(0, -1); }
-			if (t.startsWith("*")) { if (t.length < 2) return { error: "锚为空（不能只有 *）" }; suffix = true; t = t.slice(1); }
-			if (!t || t === "*" || t === "-") return { error: "锚为空（不能只有 - 或 *）" };
-			anchors.push({ not, raw: t, prefix, suffix });
+	/* returns { groups:[[anchor]], error } — and/or/not are WORDS (user ruled
+	   out the symbol grammar): adjacent anchors are AND'ed; word `or` starts a
+	   new OR-group; word `not` flips the single anchor that follows; a word-
+	   tail star prefixes the name, a word-head star suffixes it ============ */
+	const OP_WORDS = { and: "and", or: "or", not: "not" };
+	const groups = [[]];
+	let flipNext = false;
+	for (const t0 of body.split(/\s+/)) {
+		if (!t0) continue;
+		const lower = t0.toLowerCase();
+		const op = OP_WORDS[lower];
+		if (op) {
+			if (op === "or") { groups.push([]); flipNext = false; continue; }
+			if (op === "and") { flipNext = false; continue; }
+			if (op === "not") { flipNext = !flipNext; continue; }
 		}
-		groups.push(anchors);
+		let raw = t0, prefix = false, suffix = false;
+		if (raw.endsWith("*")) { if (raw.length < 2) return { error: "星号不能单独使用" }; prefix = true; raw = raw.slice(0, -1); }
+		if (raw.startsWith("*")) { if (raw.length < 2) return { error: "星号不能单独使用" }; suffix = true; raw = raw.slice(1); }
+		if (!raw) return { error: "锚为空" };
+		groups[groups.length - 1].push({ not: flipNext, raw, prefix, suffix });
+		flipNext = false;
 	}
-	if (!groups.length) return { error: "逻辑检索：`|` 两端都要有词" };
+	if (!groups.length || groups.every((g) => !g.length))
+		return { error: "逻辑检索：`sc:` 后面要有词" };
 	if (groups.every((g) => g.every((a) => a.not)))
-		return { error: "逻辑检索：需至少一个正向词（单独排空没有意义）" };
+		return { error: "逻辑检索：需至少一个正向词（not 不能单独使用）" };
 	return { groups, error: null };
 }
 function gateAnchorField(c, a) {
@@ -898,6 +905,7 @@ function gateAnchorField(c, a) {
 	const t = a.raw.toLowerCase();
 	const cjk = hasCJK(t);
 	if (!cjk) {
+		if (a.prefix && a.suffix) return c.ln.startsWith(t) && c.ln.endsWith(t);
 		if (a.prefix) return c.ln.startsWith(t);
 		if (a.suffix) return c.ln.endsWith(t);
 		return c.ln.includes(t);
@@ -2295,7 +2303,7 @@ const SETTING_DEFS = {
 	pyMinLen: 4,
 	fuzzy: "always",
 	quietLen: "10",       // v0.4.8: 0-hit terms at/above this length close the panel entirely (prose typing silence)
-	logicGate: "true",    // v0.4.9: s:/search:/搜: opens boolean mode (AND space | OR - NOT anchored via *)
+	logicGate: "true",    // v0.4.9: sc:/search:/搜: opens boolean mode (and/or/not WORDS + * anchors)
 	focusOnlyPrompt: "false", // v0.4.9: strict fallback mode - only factory-managed prompt widgets get the completion
 	showWiki: "true",
 	showSummary: "true",
@@ -3795,7 +3803,8 @@ const HELP = {
 	aliasTable: "由 LLM 根据英文 tag 与 wiki 正文生成的可能结果。",
 	fuzzy: "始终 —— 始终显示匹配到的 WIKI 正文内容。\n兜底 —— 未匹配到中文名称与别名时匹配 WIKI 正文。\n关闭 —— 始终不匹配 WIKI 正文。",
 	quietLen: "写长句/段落时的静音阈值：无命中且光标处字符串达到该字符数，就完全不弹联想（含无匹配提示），命中正常弹。0＝关。",
-	logicGate: "s:/search:/搜:（全角冒号也认）进入逻辑检索：空格=且（A B）、| =或（A|B）、词首减号=排除（A -B）、词尾星=前缀锚（neck*）、词首星=后缀锚（*neck）。\n只在词首生效；把字面朝已收录 tag 打（如 s:p_little_knight）会自动走普通检索，不会误开门。",
+	logicGate: "sc:/search:/搜:（全角冒号也认）进入逻辑检索：and=且（相邻也默认且），or=或，not=排除其后的词；词尾星=前缀锚（neck*）、词首星=后缀锚（*neck）。
+全部用词不用符号；只在 sc: 开头生效；把字面朝已收录 tag 打会自动走普通检索，不会误开门。",
 	focusOnlyPrompt: "严格兜底：联想只保留在原生 prompt 组件上，其余多行文本框全部不启用。适合写注释/小作文的场景，代价是个别自建 prompt 框也要失去联想。",
 	showSummary: "是否显示释义。",
 	hudWiki: "是否显示释义。",
@@ -4405,7 +4414,7 @@ class Styler {
 			this.#boolRow("转义括号", "escParens", "true", "插入时 star_(sky) → star \\(sky\\)，防止括号被权重语法吞掉"),
 			// v0.4.8: prose-silence threshold (user wording 超出字符数后关闭匹配)
 			this.#comboRow("超出字符数后关闭匹配", "quietLen", [["0", "关"], ["6", "6 字符"], ["8", "8 字符"], ["10", "10 字符"], ["12", "12 字符"], ["16", "16 字符"], ["24", "24 字符"]], "10"),
-			this.#boolRow("逻辑检索", "logicGate", "true", "输入 s:/search:/搜: 进入布尔查询：空格=且，| =或，词首 -=排除，词尾 * 前缀锚定（neck*）、词首 * 后缀锚定（*neck）。只在词首生效；朝已收录 tag 打的字面会自动走正常检索。"),
+			this.#boolRow("逻辑检索", "logicGate", "true", "输入 sc:/search:/搜:（全角冒号也认）进入布尔查询：and=且（相邻也默认且）, or=或, not=排除其后的词; 词尾星=前缀锚定（neck*）、词首星=后缀锚定（*neck）。只在 sc: 开头生效；朝已收录 tag 打的字面会自动走正常检索。"),
 			this.#boolRow("仅 prompt 框启用兜底", "focusOnlyPrompt", "false", "严格模式：只给原生 prompt 组件保留联想，其它多行文本框（自建 prompt、注释、画布小框）一律不启用。代价：少数不走原生构造的第三方 prompt 框会失去联想。"),
 			this.#boolRow("插入去下划线", "insNoUnder", "true", "插入时 cat_ears → cat ears"),
 			this.#boolRow("列表去下划线", "showNoUnder", "false", "仅显示层：候选列表与面板标题用空格，插入和匹配仍用下划线"),
