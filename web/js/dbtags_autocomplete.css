@@ -1898,3 +1898,65 @@ html.dbtags-noblur .dbtags-ac-hud {
 	overflow: hidden;
 	text-overflow: ellipsis;
 }
+
+/* ---- v0.5: image-pack card - two-line blocks per category (name+chips head,
+   stats line). Chips are symbol states per user: green check = installed,
+   grey cross = not installed; no "已装/未装" words. -------------------- */
+.dbtags-ac-ip-cat {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	padding: 7px 8px 8px;
+	border-radius: 6px;
+	background: var(--dbtags-ac-bg2);
+	border: 1px solid var(--dbtags-ac-border);
+}
+.dbtags-ac-ip-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	min-width: 0;
+}
+.dbtags-ac-ip-name {
+	color: var(--dbtags-ac-text);
+	font-size: 12px;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.dbtags-ac-ip-chips {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	flex: none;
+}
+.dbtags-ac-ip-chip {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	font-size: 11px;
+	line-height: 1;
+	padding: 3px 8px;
+	border-radius: 999px;
+	border: 1px solid var(--dbtags-ac-border);
+	color: var(--dbtags-ac-text);
+	background: rgba(127, 127, 127, 0.10);
+	white-space: nowrap;
+}
+.dbtags-ac-ip-chip.ok {
+	color: #3f9c46;
+}
+.dbtags-ac-ip-chip.miss {
+	opacity: 0.72;
+}
+.dbtags-ac-ip-chip.part {
+	color: #b26a00;
+}
+.dbtags-ac-ip-stats {
+	color: var(--dbtags-ac-sub);
+	font-size: 11px;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}

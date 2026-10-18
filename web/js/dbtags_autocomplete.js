@@ -17,7 +17,7 @@ store actually changes (rebuild -> users re-fetch ~25MB by design); bump
 ASSET_V for any CSS/theming change (only ~66KB). Pure-js fixes need neither
 (ComfyUI serves this file itself with ETag/Last-Modified). */
 const DATA_V = "v0.4.7e";
-const ASSET_V = "a37";
+const ASSET_V = "a38";
 {
 	const url = new URL("./dbtags_autocomplete.css", import.meta.url);
 	url.search = "?v=" + ASSET_V;
@@ -5073,44 +5073,55 @@ class Styler {
 		if (!g.isConnected) return; // settings closed while probing
 		hint.textContent = "安装＝下载后解压到 ComfyUI\\custom_nodes\\ComfyUI-Easy-DanWiki\\dataset\\（与 manifest.json 同层，同名文件自动合并），装完重启 ComfyUI。状态按每类抽样 24 张探测。";
 		for (const s of stats) {
-			const zero = !s.small.length && !s.large.length;
-			const parts = [];
+			const chips = [];
 			for (const [k, arr] of [["small", s.small], ["large", s.large]]) {
 				if (!arr.length) continue;
-				let state = "未知", color = "#888", dl = null;
+				const sizeName = k === "small" ? "小图" : "大图";
+				// symbol states per user: green check = installed, grey cross =
+				// not installed; no "已装/未装" words on the chips
+				let sym = "?", cls = "miss";
 				if (hits) {
-					const n = samples.find((x) => x[0] === s && x[1] === k)[2]
-						.filter((p) => hits[p]).length;
-					const tot = samples.find((x) => x[0] === s && x[1] === k)[2].length;
-					if (n === tot) { state = "已装"; color = "#5a5"; }
-					else if (n === 0) { state = "未装"; color = "#e66"; }
-					else { state = `不完整 ${n}/${tot}`; color = "#ea5"; }
+					const pair = samples.find((x) => x[0] === s && x[1] === k)[2];
+					const n = pair.filter((p) => hits[p]).length;
+					const tot = pair.length;
+					if (n === tot) { sym = "✓"; cls = "ok"; }
+					else if (n === 0) { sym = "×"; cls = "miss"; }
+					else { sym = `! ${n}/${tot}`; cls = "part"; }
 				}
-				const span = $el("span", { textContent: `${k === "small" ? "小图" : "大图"} ${state}` });
-				span.style.color = color;
-				span.style.marginRight = "8px";
-				parts.push(span);
-				if (hits && state !== "已装") {
-					const btn = $el("button.dbtags-ac-styler-reset", {
-						textContent: k === "small" ? "下载小图包" : "大图包(分卷)→Release页",
+				chips.push($el(`span.dbtags-ac-ip-chip.${cls}`, { textContent: `${sizeName} ${sym}` }));
+				if (hits && cls !== "ok") {
+					chips.push($el("button.dbtags-ac-styler-reset", {
+						textContent: k === "small" ? "下载 zip" : "分卷下载",
 						onclick: () => window.open(k === "small"
 							? IMGPACK_DIRECT + `${s.c.key}_${k}_example-img.zip`
 							: IMGPACK_RELEASE, "_blank"),
-					});
-					btn.style.marginRight = "8px";
-					parts.push(btn);
+					}));
 				}
 			}
-			const lab = this.#lab(
-				`${s.c.label || s.c.key}（${s.tags.toLocaleString()} tag · ${s.img.toLocaleString()} 图）`, "",
-				zero ? "该分类暂无示例图数据" : "磁盘状态由后端实时探测");
-			if (zero) {
-				const z = $el("span", { textContent: "图源待补，暂无包" });
-				z.style.color = "#888";
-				parts.push(z);
+			if (!s.small.length && !s.large.length) {
+				chips.push($el("span.dbtags-ac-ip-chip.miss", { textContent: "图源待补" }));
 			}
-			g.append($el("div.dbtags-ac-styler-row", {}, [lab, $el("span", {}, parts)]));
+			g.append($el("div.dbtags-ac-ip-cat", {}, [
+				$el("div.dbtags-ac-ip-head", {}, [
+					$el("span.dbtags-ac-ip-name", { textContent: s.c.label || s.c.key }),
+					$el("span.dbtags-ac-ip-chips", {}, chips),
+				]),
+				$el("div.dbtags-ac-ip-stats", {
+					textContent: `${s.tags.toLocaleString()} tag · ${s.img.toLocaleString()} 图`,
+				}),
+			]));
 		}
+		// installing a pack only needs a re-probe, not a panel reopen; keep the
+		// hint line, drop every rendered block (cats + this button row)
+		g.append($el("div.dbtags-ac-styler-row", {}, [
+			$el("button.dbtags-ac-styler-reset", {
+				textContent: "重新检测",
+				onclick: () => {
+					g.querySelectorAll(":scope > :not(.dbtags-ac-styler-hint)").forEach((x) => x.remove());
+					void this.#imgpackFill(g, hint);
+				},
+			}),
+		]));
 	}
 
 	#buildPickers() {
