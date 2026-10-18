@@ -231,6 +231,23 @@ async def get_font(request):
     return resp
 
 
+@PromptServer.instance.routes.get("/dbtags/imgpack")
+async def probe_imgpack(request):
+    """v0.5 image-pack status probe. The frontend owns the full index (each
+    tag carries cat + images), so it computes the per-category stats itself;
+    this route only does the disk-side half: batch existence checks over the
+    paths it names. ?paths=tag_images/a.jpg|tag_images_large/b.jpg (max 512)
+    -> {"<path>": true/false}. Read-only, path-escape guarded like /image."""
+    raw = request.query.get("paths", "")
+    paths = [p for p in raw.split("|") if p][:512]
+    base_abs = os.path.abspath(BASE)
+    out = {}
+    for p in paths:
+        full = os.path.abspath(os.path.join(BASE, p))
+        out[p] = full.startswith(base_abs + os.sep) and os.path.isfile(full)
+    return web.json_response({"ok": True, "hits": out}, headers=_NO_STORE)
+
+
 def get_ext_dir(subpath=None):
     """Convenience for other modules (mirrors pysssss.get_ext_dir)."""
     dir = os.path.dirname(os.path.abspath(__file__))

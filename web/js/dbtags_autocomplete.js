@@ -10,7 +10,7 @@ import { $el } from "../../../scripts/ui.js";
 // stylesheet: load dbtags_autocomplete.css (same dir as this file)
 /* versioning follows semver: MAJOR = incompatible changes,
 MINOR = new features, PATCH = fixes (current scheme set at v0.1.1) */
-const VERSION = "v0.4.9";  // display only (status line); tag git with this label
+const VERSION = "v0.5.0";  // display only (status line); tag git with this label
 /* Split cache keys: DATA_V rides the category index JSONs + image URLs,
 ASSET_V rides the two stylesheet links. Bump DATA_V only when the data/image
 store actually changes (rebuild -> users re-fetch ~25MB by design); bump
@@ -50,6 +50,12 @@ let index = null;
 const _catData = {};              // key -> tags[]
 const _catMeta = {};              // key -> {version,built_at,source_total}
 let _categories = [];            // catalog.json categories (dynamic discovery)
+/* v0.5 image-pack manager: per-category packs live as release assets. small
+   packs are direct zip links; large packs ship as 600MB 7z volumes (web
+   upload channel has no gh CLI), so their button opens the release page.
+   Bump the tag part when re-cutting packs. */
+const IMGPACK_RELEASE = "https://github.com/SANLVZHETANG/ComfyUI-Easy-DanWiki/releases/tag/v0.5.0";
+const IMGPACK_DIRECT = "https://github.com/SANLVZHETANG/ComfyUI-Easy-DanWiki/releases/download/v0.5.0/";
 const _catReadyCbs = [];
 function enabledCatKeys() {
 	const raw = Config.get("enabledCats", "");
@@ -4605,6 +4611,7 @@ class Styler {
 			]),
 			this.fileInp,
 		);
+		this.#imgpackCard();
 		const gPerf = this.#group("性能");
 		const perfCb = $el("input", { type: "checkbox" });
 		perfCb.checked = PERF_ON;
@@ -5003,6 +5010,100 @@ class Styler {
 				this.#renderCatGroup();
 			};
 			this.gCat.append($el("div.dbtags-ac-styler-row", {}, [lab, cb]));
+		}
+	}
+
+	/* ---- v0.5 image-pack manager (guide-style): per-category stats from the
+	   loaded category data (independent of the enabled switch - disk state is
+	   objective), install status by stride-sampled disk probe through the
+	   server route, download buttons deep-link the release assets. -------- */
+	#imgpackCard() {
+		const g = this.#group("示例图包");
+		const hint = $el("div.dbtags-ac-styler-hint", { textContent: "正在统计各分类图包…" });
+		g.append(hint);
+		void this.#imgpackFill(g, hint);
+	}
+
+	async #imgpackFill(g, hint) {
+		try {
+			for (const c of _categories) {
+				if (!_catData[c.key]) await ensureCatLoaded(c.key);
+			}
+		} catch (e) { /* stats below degrade to what is loaded */ }
+		const stats = _categories.map((c) => {
+			const tags = _catData[c.key] || [];
+			let img = 0;
+			const small = new Set(), large = new Set();
+			for (const t of tags) {
+				if (!t.images || !t.images.length) continue;
+				img++;
+				for (const p of t.images) {
+					if (p.startsWith("tag_images_large/")) large.add(p);
+					else small.add(p);
+				}
+			}
+			return { c, tags: tags.length, img, small: [...small], large: [...large] };
+		});
+		// disk probe: stride sample (files sit under uniform hash dirs) x24 per
+		// category per size; old servers 404 this route -> statuses read unknown
+		const probe = [];
+		const samples = [];
+		for (const s of stats) {
+			for (const [k, arr] of [["small", s.small], ["large", s.large]]) {
+				if (!arr.length) continue;
+				const step = Math.max(1, Math.floor(arr.length / 24));
+				const sample = arr.filter((_, i) => i % step === 0).slice(0, 24);
+				samples.push([s, k, sample]);
+				probe.push(...sample);
+			}
+		}
+		let hits = null;
+		if (probe.length) {
+			try {
+				const r = await fetch("/dbtags/imgpack?paths=" + encodeURIComponent(probe.join("|")));
+				hits = (await r.json()).hits || null;
+			} catch (e) { void 0; }
+		}
+		if (!g.isConnected) return; // settings closed while probing
+		hint.textContent = "安装＝下载后解压到 ComfyUI\\custom_nodes\\ComfyUI-Easy-DanWiki\\dataset\\（与 manifest.json 同层，同名文件自动合并），装完重启 ComfyUI。状态按每类抽样 24 张探测。";
+		for (const s of stats) {
+			const zero = !s.small.length && !s.large.length;
+			const parts = [];
+			for (const [k, arr] of [["small", s.small], ["large", s.large]]) {
+				if (!arr.length) continue;
+				let state = "未知", color = "#888", dl = null;
+				if (hits) {
+					const n = samples.find((x) => x[0] === s && x[1] === k)[2]
+						.filter((p) => hits[p]).length;
+					const tot = samples.find((x) => x[0] === s && x[1] === k)[2].length;
+					if (n === tot) { state = "已装"; color = "#5a5"; }
+					else if (n === 0) { state = "未装"; color = "#e66"; }
+					else { state = `不完整 ${n}/${tot}`; color = "#ea5"; }
+				}
+				const span = $el("span", { textContent: `${k === "small" ? "小图" : "大图"} ${state}` });
+				span.style.color = color;
+				span.style.marginRight = "8px";
+				parts.push(span);
+				if (hits && state !== "已装") {
+					const btn = $el("button.dbtags-ac-styler-reset", {
+						textContent: k === "small" ? "下载小图包" : "大图包(分卷)→Release页",
+						onclick: () => window.open(k === "small"
+							? IMGPACK_DIRECT + `${s.c.key}_${k}_example-img.zip`
+							: IMGPACK_RELEASE, "_blank"),
+					});
+					btn.style.marginRight = "8px";
+					parts.push(btn);
+				}
+			}
+			const lab = this.#lab(
+				`${s.c.label || s.c.key}（${s.tags.toLocaleString()} tag · ${s.img.toLocaleString()} 图）`, "",
+				zero ? "该分类暂无示例图数据" : "磁盘状态由后端实时探测");
+			if (zero) {
+				const z = $el("span", { textContent: "图源待补，暂无包" });
+				z.style.color = "#888";
+				parts.push(z);
+			}
+			g.append($el("div.dbtags-ac-styler-row", {}, [lab, $el("span", {}, parts)]));
 		}
 	}
 
