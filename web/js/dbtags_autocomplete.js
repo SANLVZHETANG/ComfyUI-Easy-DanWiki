@@ -4685,6 +4685,14 @@ class Styler {
 		} catch {
 			settings.customVars = "";
 		}
+		// v0.5: saved custom theme presets ride along (userThemes is a real
+		// config key but deliberately not in SETTING_DEFS - it's a JSON list
+		// managed by 存为预设/删除, not a scalar setting)
+		try {
+			settings.userThemes = JSON.parse(Config.get("userThemes", "")) || [];
+		} catch {
+			settings.userThemes = [];
+		}
 		return JSON.stringify({
 			schema: "dbtags-styler/1",
 			exported: new Date().toISOString().slice(0, 10),
@@ -4735,7 +4743,9 @@ class Styler {
 		const unknown = [];
 		let n = 0;
 		for (const [k, v] of Object.entries(src)) {
-			if (!(k in SETTING_DEFS)) {
+			// userThemes (saved theme presets) is config too, just not a scalar
+			// in SETTING_DEFS; accept it so an export restores whole
+			if (!(k in SETTING_DEFS) && k !== "userThemes") {
 				unknown.push(k);
 				continue;
 			}
