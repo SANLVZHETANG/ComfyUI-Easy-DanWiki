@@ -10,7 +10,7 @@ import { $el } from "../../../scripts/ui.js";
 // stylesheet: load dbtags_autocomplete.css (same dir as this file)
 /* versioning follows semver: MAJOR = incompatible changes,
 MINOR = new features, PATCH = fixes (current scheme set at v0.1.1) */
-const VERSION = "v0.4.8";  // display only (status line); tag git with this label
+const VERSION = "v0.4.9";  // display only (status line); tag git with this label
 /* Split cache keys: DATA_V rides the category index JSONs + image URLs,
 ASSET_V rides the two stylesheet links. Bump DATA_V only when the data/image
 store actually changes (rebuild -> users re-fetch ~25MB by design); bump
@@ -2303,7 +2303,7 @@ const SETTING_DEFS = {
 	pyMinLen: 4,
 	fuzzy: "always",
 	quietLen: "10",       // v0.4.8: 0-hit terms at/above this length close the panel entirely (prose typing silence)
-	logicGate: "true",    // v0.4.9: sc:/search:/搜: opens boolean mode (and/or/not WORDS + * anchors)
+	logicGate: "false",   // v0.4.9: sc:/search:/搜: opens boolean mode (and/or/not WORDS + * anchors) - DEFAULT OFF per user wrap-up (mostly redundant vs substring+multi-tag workflow; NOT/OR keep small real use)
 	focusOnlyPrompt: "false", // v0.4.9: strict fallback mode - only factory-managed prompt widgets get the completion
 	showWiki: "true",
 	showSummary: "true",
