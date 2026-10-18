@@ -656,14 +656,20 @@ html.dbtags-noblur .dbtags-ac-preview {
 }
 /* v0.4.8: folded settings group (native <details>) - wiki panel card.
    v0.5: plain-row parity per user (改的和普通的一样) - no left rule, no
-   indent, rows align with every other line; the details triangle stays. */
+   indent, rows align with every other line; the details triangle stays.
+   summary matches the .dbtags-ac-styler-label look exactly (same 12px, same
+   text color at the same 0.86 softening, same 1px 4px row padding) - the
+   bare summary used to render darker/larger and stick out. */
 .dbtags-ac-styler-fold > summary {
 	cursor: pointer;
 	user-select: none;
-	/* v0.4.8 feat2 rework: no bold - the fold sits between plain rows (user) */
-	padding: 2px 4px;
+	padding: 1px 4px;
+	color: var(--dbtags-ac-text);
+	opacity: 0.86;
+	font-size: 12px;
 }
 .dbtags-ac-styler-fold > summary:hover {
+	opacity: 1;
 	background: rgba(127, 127, 127, 0.10);
 	border-radius: 4px;
 }
