@@ -10,14 +10,14 @@ import { $el } from "../../../scripts/ui.js";
 // stylesheet: load dbtags_autocomplete.css (same dir as this file)
 /* versioning follows semver: MAJOR = incompatible changes,
 MINOR = new features, PATCH = fixes (current scheme set at v0.1.1) */
-const VERSION = "v0.5.0";  // display only (status line); tag git with this label
+const VERSION = "v0.5.1";  // display only (status line); tag git with this label
 /* Split cache keys: DATA_V rides the category index JSONs + image URLs,
 ASSET_V rides the two stylesheet links. Bump DATA_V only when the data/image
 store actually changes (rebuild -> users re-fetch ~25MB by design); bump
 ASSET_V for any CSS/theming change (only ~66KB). Pure-js fixes need neither
 (ComfyUI serves this file itself with ETag/Last-Modified). */
 const DATA_V = "v0.4.7e";
-const ASSET_V = "a42";
+const ASSET_V = "a43";
 /* v0.5: image-POOL cache generation, decoupled from DATA_V (index).
    Every /dbtags/image URL carries &v=<IMG_V>; bump when the packs
    change (re-cuts, install-fixes, cache pollution) - pack refreshes
@@ -651,6 +651,226 @@ function makeSnippet(summary, toks) {
 	return null;
 }
 
+/* ---- v0.5.1 miss rescue chain --------------------------------
+   Four fallback passes, tried only when the field search AND the
+   exact-phrase body scan both came up empty. Everything here derives
+   matching forms from data already in the index at runtime - no new
+   data files, nothing written back to the index, results are labelled
+   as low-confidence zones in the list. Ordered by confidence:
+   compat/link (folded forms, wiki-link labels) > typo (one edit away)
+   > gram (body 2-gram proximity). The exact-phrase body hits (fuzzy)
+   are phase 2 and keep their own zone. -------------------------------- */
+const RESCUE_IDLE_MS = 150;  // extra typing pause before the heavier passes
+
+/* zone label per rescue matchType - also the is-rescue test everywhere */
+const RESCUE_TYPES = { compat: "相关叫法", link: "相关叫法", typo: "相似写法", fuzzy: "正文提及", gram: "正文片段相似" };
+const RESCUE_ORDER = { compat: 0, link: 0, typo: 1, fuzzy: 2, gram: 3 };
+
+/* comparison form: fold full/half width, separators and CJK punctuation.
+   Compare-time only - never displayed, never stored back to the index. */
+function normCmp(s) {
+	return s.normalize("NFKC").toLowerCase().replace(
+		/[\s_\-.、,，。;；:：!！?？·・~～'’"“”()（）\[\]【】\-–—―]+/g, "");
+}
+
+/* normalized field cache (built lazily on first rescue pass) - normCmp of
+   the same fields searchTags scans, so folded variants can still hit */
+let _mcn = null;
+function buildNormCache() {
+	if (!_mc) buildMatchCache();
+	_mcn = index.tags.map((t, i) => {
+		const c = _mc[i];
+		return {
+			ln: normCmp(c.ln),
+			al: c.alLow.map((a) => (a === null ? null : normCmp(a))),
+			zh: zhSources(t).map(normCmp),
+			zhRaw: zhSources(t),
+		};
+	});
+}
+
+/* pass A: compatibility match - same fields as phase 1, folded forms */
+function compatScan(qRaw) {
+	const q = normCmp(qRaw.trim());
+	if (q.length < 2) return [];
+	if (!_mcn) buildNormCache();
+	const out = [];
+	for (let i = 0; i < index.tags.length; i++) {
+		const c = _mcn[i];
+		let mtText = null;
+		if (c.ln.includes(q)) {
+			mtText = index.tags[i].name;
+		} else {
+			for (let j = 0; j < c.al.length; j++) {
+				if (c.al[j] !== null && c.al[j].includes(q)) { mtText = _mc[i].alRaw[j]; break; }
+			}
+		}
+		if (!mtText) {
+			for (let j = 0; j < c.zh.length; j++) {
+				if (c.zh[j].includes(q)) { mtText = c.zhRaw[j]; break; }
+			}
+		}
+		if (mtText) out.push({ tag: index.tags[i], matchType: "compat", matchText: mtText, score: 1 });
+	}
+	out.sort((a, b) => b.tag.post_count - a.tag.post_count);
+	if (out.length > 20) out.length = 20;
+	return out;
+}
+
+/* pass B: wiki-link label aliases - CJK display labels of [[target|label]]
+   links in stored zh wiki bodies map straight to the linked tag. Built
+   lazily once; targets must exist in the index so plain prose never leaks. */
+let _linkAlias = null;
+function buildLinkAlias() {
+	_linkAlias = new Map();
+	const re = /\[\[([^\]|]+)(?:\|([^\]]*))?\]\]/g;
+	for (const t of index.tags) {
+		const body = t.wiki_zh || "";
+		if (!body) continue;
+		for (const m of body.matchAll(re)) {
+			const label = (m[2] !== undefined ? m[2] : m[1]).trim();
+			if (!label || label.length < 2 || !hasCJK(label)) continue;
+			const tn = getTagMap().get(normName(m[1]));
+			if (!tn) continue;
+			const key = normCmp(label);
+			if (!key) continue;
+			let set = _linkAlias.get(key);
+			if (!set) { set = new Set(); _linkAlias.set(key, set); }
+			set.add(tn.name);
+		}
+	}
+}
+
+function linkScan(qRaw) {
+	const q = normCmp(qRaw.trim());
+	if (q.length < 2) return [];
+	if (!_linkAlias) buildLinkAlias();
+	const names = _linkAlias.get(q);
+	if (!names) return [];
+	const out = [];
+	for (const n of names) {
+		const t = getTagMap().get(n);
+		if (t) out.push({ tag: t, matchType: "link", matchText: qRaw.trim(), score: 1 });
+	}
+	out.sort((a, b) => b.tag.post_count - a.tag.post_count);
+	return out;
+}
+
+/* pass C helper: exactly one typo away - one substitution, one adjacent
+   transposition, or one char of length difference (insert/delete). Equal
+   strings are NOT a typo. */
+function editDist1(a, b) {
+	const la = a.length, lb = b.length;
+	if (Math.abs(la - lb) > 1) return false;
+	if (la === lb) {
+		let diff = -1;
+		for (let i = 0; i < la; i++) {
+			if (a[i] !== b[i]) {
+				if (diff >= 0) {
+					return diff === i - 1 && a[diff] === b[i] && a[i] === b[diff];
+				}
+				diff = i;
+			}
+		}
+		return diff >= 0;
+	}
+	const s = la < lb ? a : b, l = la < lb ? b : a;
+	let skipped = false;
+	let i = 0, j = 0;
+	while (i < s.length) {
+		if (s[i] === l[j]) { i++; j++; continue; }
+		if (skipped) return false;
+		skipped = true;
+		j++;
+	}
+	return true;
+}
+
+/* pass C: one-typo match over every field. Gated on length >= 3 so short
+   queries can't spray half the catalogue. */
+function typoScan(qRaw) {
+	const q = normCmp(qRaw.trim());
+	if (q.length < 3) return [];
+	if (!_mcn) buildNormCache();
+	const out = [];
+	for (let i = 0; i < index.tags.length; i++) {
+		const c = _mcn[i];
+		let mtText = null;
+		if (editDist1(q, c.ln)) {
+			mtText = index.tags[i].name;
+		} else {
+			for (let j = 0; j < c.al.length; j++) {
+				if (c.al[j] !== null && editDist1(q, c.al[j])) { mtText = _mc[i].alRaw[j]; break; }
+			}
+		}
+		if (!mtText) {
+			for (let j = 0; j < c.zh.length; j++) {
+				if (c.zh[j] && editDist1(q, c.zh[j])) { mtText = c.zhRaw[j]; break; }
+			}
+		}
+		if (mtText) out.push({ tag: index.tags[i], matchType: "typo", matchText: mtText, score: 1 });
+	}
+	out.sort((a, b) => b.tag.post_count - a.tag.post_count);
+	if (out.length > 20) out.length = 20;
+	return out;
+}
+
+/* pass D: body 2-gram proximity. The exact-phrase scan needs the query
+   contiguous in the body; CJK writes particles between content words
+   (蓝色的大眼睛 vs 蓝色眼睛), so score docs by how many adjacent 2-grams
+   of the query appear and whether they land close together. Grams that
+   contain a particle char count half - they cross word boundaries. */
+const GRAM_PARTICLES = "的了是和与在呢吧吗啊嘛哦呀也都就还又再才只有没不把被从到对让";
+function gramScan(qRaw) {
+	const q = qRaw.trim().replace(/\s+/g, "");
+	if (!hasCJK(q) || q.length < 3) return [];
+	if (!bodyDocs) buildBodyDocs();
+	const grams = [];
+	for (let i = 0; i + 1 < q.length; i++) grams.push(q.slice(i, i + 2));
+	const need = Math.max(2, Math.ceil(grams.length * 0.5));
+	const out = [];
+	for (let i = 0; i < bodyDocs.length; i++) {
+		const doc = bodyDocs[i];
+		let w = 0, first = -1, last = -1;
+		for (const g of grams) {
+			const at = doc.indexOf(g);
+			if (at < 0) continue;
+			w += (GRAM_PARTICLES.includes(g[0]) || GRAM_PARTICLES.includes(g[1])) ? 0.5 : 1;
+			if (first < 0) first = at;
+			last = at;
+		}
+		if (w < need) continue;
+		const compact = last - first <= q.length + 4 ? 1 : 0.7;
+		out.push({ tag: index.tags[i], matchType: "gram", score: w * compact });
+	}
+	out.sort((a, b) => b.score - a.score || b.tag.post_count - a.tag.post_count);
+	if (out.length > 12) out.length = 12;
+	for (const h of out) h.snippet = makeSnippet(wikiText(h.tag), grams);
+	return out;
+}
+
+/* dedupe by tag keeping the first (higher-confidence) occurrence */
+function dedupeRescue(out) {
+	const seen = new Set();
+	const res = [];
+	for (const r of out) {
+		if (seen.has(r.tag.name)) continue;
+		seen.add(r.tag.name);
+		res.push(r);
+	}
+	return res;
+}
+
+/* the chain: compat + link first; typo only if that found nothing; gram
+   only if typo found nothing either (confidence decreases down the chain) */
+function rescueScan(term) {
+	const a = dedupeRescue(compatScan(term).concat(linkScan(term)));
+	if (a.length) return a;
+	const t = typoScan(term);
+	if (t.length) return t;
+	return gramScan(term);
+}
+
 /* ---- perf sampling (fully switchable; zero extra work while off) ---- */
 const PERF_MAX = 300;
 let PERF_ON = false;
@@ -1180,7 +1400,7 @@ function buildItemRow(item, word) {
 		parts.push($el("span.dbtags-ac-name", { textContent: dispName(tag.name) }));
 	}
 	parts.push($el("span.dbtags-ac-count", { textContent: fmtCount(tag.post_count), title: String(tag.post_count) }));
-	if (matchType === "fuzzy" && snippet) {
+	if ((matchType === "fuzzy" || matchType === "gram") && snippet) {
 		const s = $el("span.dbtags-ac-snippet", { title: wikiText(tag).replace(/\[\[|\]\]/g, "") });
 		if (snippet.hiStart != null && snippet.hiStart >= 0) {
 			s.append(
@@ -1195,14 +1415,14 @@ function buildItemRow(item, word) {
 		}
 		parts.push(s);
 	} else if (langIsZh()) {
-		const ZH_HIT = { zhtag: "译名", aliases_zh: "新库别名", zh: "源站别名", py: "拼音命中" };
+		const ZH_HIT = { zhtag: "译名", aliases_zh: "新库别名", zh: "源站别名", py: "拼音命中", compat: "兼容写法", link: "wiki 链接", typo: "相似写法" };
 		const primary = tag.zhtag || listField(tag.aliases_zh)[0] || listField(tag.zh)[0] || "";
 		parts.push($el("span.dbtags-ac-zh", { textContent: primary }));
 		if (ZH_HIT[matchType] && matchText && matchText !== primary) {
 			parts.push($el("span.dbtags-ac-zh-src", { textContent: ` ${matchText}`, title: `命中来源：${ZH_HIT[matchType]}` }));
 		}
 	}
-	const row = $el("div.dbtags-ac-item" + (matchType === "fuzzy" ? ".dbtags-ac-item--fuzzy" : ""), {}, parts);
+	const row = $el("div.dbtags-ac-item" + (RESCUE_TYPES[matchType] ? ".dbtags-ac-item--fuzzy" : ""), {}, parts);
 	if (tag.cat === 4) row.classList.add("dbtags-ac-item--char");   // orange name (v0.4.6)
 	return row;
 }
@@ -1286,7 +1506,8 @@ class DBTagsAutoComplete {
 		AC_INSTANCES.delete(this);
 		if (_activeAC === this) _activeAC = null;
 		clearTimeout(this._bodyTimer);
-		this._bodyTimer = null;
+		clearTimeout(this._rescueTimer);
+		this._bodyTimer = this._rescueTimer = null;
 		hideLinkPreview();
 		_linkPrevEl?.remove();
 		_linkPrevEl = null;
@@ -1962,7 +2183,8 @@ class DBTagsAutoComplete {
 		if (gq) {
 			this._querySeq = (this._querySeq || 0) + 1;
 			clearTimeout(this._bodyTimer);
-			this._bodyTimer = null;
+			clearTimeout(this._rescueTimer);
+			this._bodyTimer = this._rescueTimer = null;
 			this._bodyPending = false;
 			if (groupsLoaded()) this.#renderGroups(gq.rest);
 			else {
@@ -2005,8 +2227,10 @@ class DBTagsAutoComplete {
 			this._querySeq = (this._querySeq || 0) + 1;
 			const seq = this._querySeq;
 			clearTimeout(this._bodyTimer);
-			this._bodyTimer = null;
+			clearTimeout(this._rescueTimer);
+			this._bodyTimer = this._rescueTimer = null;
 			this._bodyPending = false;
+			this._rescuePending = false;
 			if (r.list && r.list.length) this._highlightTerms = [];
 			this.#renderResults(r.list, term, word, seq);
 			return;
@@ -2016,7 +2240,9 @@ class DBTagsAutoComplete {
 		this._querySeq = (this._querySeq || 0) + 1;
 		const seq = this._querySeq;
 		clearTimeout(this._bodyTimer);
-		this._bodyTimer = null;
+		clearTimeout(this._rescueTimer);
+		this._bodyTimer = this._rescueTimer = null;
+		this._rescuePending = false;
 		// phase 1: field scan only — the far more expensive body scan waits
 		// for a typing pause (see #bodyPass)
 		const t0 = performance.now();
@@ -2067,48 +2293,61 @@ class DBTagsAutoComplete {
 			Perf.push({ term, ms, hits: merged.length, fuzzy: true, seg: { scan: 0, sort: 0, fuzzyBody: ms } });
 		}
 		dlog("D", `body "${term}" -> ${merged.length} merged, ${Math.round((performance.now() - t0) * 10) / 10}ms`);
+		if (!merged.length && !this._gateActive) {
+			// v0.5.1: exact-phrase body scan found nothing either - fall
+			// through to the rescue chain instead of ending in a zero-hit
+			// terminal state right away
+			this._rescuePending = true;
+			this._rescueTimer = setTimeout(() => this.#rescuePass(seq, term, word), RESCUE_IDLE_MS);
+			this.#renderResults([], term, word, seq);   // refresh the waiting hint
+			return;
+		}
 		this.#renderResults(merged, term, word, seq);
+	}
+
+	/* phase 3 (v0.5.1): the rescue chain - folded forms, wiki-link labels,
+	   one-typo fields, body 2-gram proximity. Runs only after both the
+	   field scan and the exact body scan came up empty. */
+	#rescuePass(seq, term, word) {
+		this._rescueTimer = null;
+		this._rescuePending = false;
+		if (seq !== this._querySeq || !index) return; // typing resumed -> discard
+		const t0 = performance.now();
+		const hits = rescueScan(term);
+		if (PERF_ON) {
+			Perf.push({ term, ms: pr1(performance.now() - t0), hits: hits.length, fuzzy: true, seg: { scan: 0, sort: 0, fuzzyBody: pr1(performance.now() - t0) } });
+		}
+		dlog("D", `rescue "${term}" -> ${hits.length} fallback hits, ${Math.round((performance.now() - t0) * 10) / 10}ms`);
+		// empty -> re-render the zero-hit terminal states (quietLen hide,
+		// mid-phrase hint); non-empty -> the rescue zones join the list
+		this.#renderResults(this._baseResults.concat(hits), term, word, seq);
 	}
 
 	/* shared list renderer for both phases (seq-stale updates are dropped) */
 	#renderResults(results, term, word, seq) {
 		if (seq !== this._querySeq) return; // stale result, drop it
-		const { list, total, dropped, minPc } = applyLimit(results, term);
-		if (!list.length) {
-			if (!total) {
-				// logic gate: an explicit query always gets a status line —
-				// quietLen and the body-phrase hint must not swallow it
-				if (this._gateActive) {
-					this.#showEmpty("逻辑检索无匹配");
-					return;
-				}
-				// v0.4.8 quiet: prose typing - a long cursor term with zero hits
-				// closes the panel entirely instead of nagging 无匹配 or the
-				// body-phrase hint every keystroke (user: 写小作文一直弹无匹配)
-				const ql = parseInt(Config.get("quietLen", "10"), 10) || 0;
-				if (ql > 0 && term.length >= ql) {
-					this.#hide();
-					return;
-				}
-				if (this._bodyPending) {
-					// keep the box open with a hint; phase 2 replaces or hides it
-					this.#showEmpty("无匹配 — 正在检索 wiki 正文…");
-					return;
-				}
-				// mid-phrase typing (has a space): keep the panel open with a hint
-				if (term.includes(" ") && Config.get("fuzzy", "always") !== "off") {
-					this.#showEmpty(`无匹配 — 正文需输入完整短语（${term}）`);
-					return;
-				}
-				this.#hide();
+		// v0.5.1: rescue-zone items (folded/typo/body-fallback hits) bypass
+		// the heat gate and cap - they are already capped and sorted inside
+		// their own passes; mixing them into applyLimit would filter them out
+		const main = [], rescue = [];
+		for (const r of results) (RESCUE_TYPES[r.matchType] ? rescue : main).push(r);
+		const { list, total, dropped, minPc } = applyLimit(main, term);
+		if (!list.length && !rescue.length) {
+			if (total > 0) {
+				// hits existed but every one fell below the heat gate
+				this.#showEmpty(this._bodyPending
+					? "低于最低热度 — 正在检索 wiki 正文…"
+					: "低于最低热度，换关键词或调低阈值（设置中心可调）");
 				return;
 			}
-			this.#showEmpty(this._bodyPending
-				? "低于最低热度 — 正在检索 wiki 正文…"
-				: "低于最低热度，换关键词或调低阈值（设置中心可调）");
+			this.#zeroHitState(term);
 			return;
 		}
-		this.current = list;
+		if (!list.length) {
+			this.current = rescue;
+		} else {
+			this.current = list.concat(rescue);
+		}
 		const items = list.map((item) => {
 			const row = buildItemRow(item, word);
 			row.addEventListener("click", () => this.#insert());
@@ -2116,7 +2355,7 @@ class DBTagsAutoComplete {
 			item.el = row;
 			return row;
 		});
-		const rows = items;
+		let rows = items;
 		if (total > list.length) {
 			rows.push($el("div.dbtags-ac-empty", {
 				textContent: `共 ${total} 条，仅显示前 ${list.length} 条`,
@@ -2126,6 +2365,25 @@ class DBTagsAutoComplete {
 			rows.push($el("div.dbtags-ac-empty", {
 				textContent: `另有 ${dropped} 条低于 ${minPc} 热度未显示（设置可调）`,
 			}));
+		}
+		if (rescue.length) {
+			// v0.5.1: fallback hits render as labelled zones after the main
+			// list (or alone when the main list is empty), confidence order
+			rescue.sort((a, b) => (RESCUE_ORDER[a.matchType] - RESCUE_ORDER[b.matchType])
+				|| (b.tag.post_count - a.tag.post_count));
+			let zone = null;
+			for (const item of rescue) {
+				const z = RESCUE_TYPES[item.matchType];
+				if (z !== zone) {
+					zone = z;
+					rows.push($el("div.dbtags-ac-rescue-hd", { textContent: z }));
+				}
+				const row = buildItemRow(item, word);
+				row.addEventListener("click", () => this.#insert());
+				row.addEventListener("mouseenter", () => this.#setSelected(item));
+				item.el = row;
+				rows.push(row);
+			}
 		}
 		this.list.replaceChildren(...rows);
 		if (!this.wrap.isConnected) {
@@ -2137,6 +2395,42 @@ class DBTagsAutoComplete {
 		// keep the user's current selection across the phase-2 rebuild
 		const keep = this.selected && this.current.find((it) => it.tag.name === this.selected.tag.name);
 		this.#setSelected(keep || this.current[0]);
+	}
+
+	/* v0.5.1: the zero-hit terminal states, extracted so both the main
+	 * render and the rescue pass can land in them (quietLen mute, body
+	 * hints, logic-gate line, mid-phrase hint, plain hide) */
+	#zeroHitState(term) {
+		// logic gate: an explicit query always gets a status line —
+		// quietLen and the body-phrase hint must not swallow it
+		if (this._gateActive) {
+			this.#showEmpty("逻辑检索无匹配");
+			return;
+		}
+		// v0.4.8 quiet: prose typing - a long cursor term with zero hits
+		// closes the panel entirely instead of nagging 无匹配 or the
+		// body-phrase hint every keystroke (user: 写小作文一直弹无匹配)
+		const ql = parseInt(Config.get("quietLen", "10"), 10) || 0;
+		if (ql > 0 && term.length >= ql) {
+			this.#hide();
+			return;
+		}
+		if (this._bodyPending) {
+			// keep the box open with a hint; phase 2 replaces or hides it
+			this.#showEmpty("无匹配 — 正在检索 wiki 正文…");
+			return;
+		}
+		if (this._rescuePending) {
+			// phase 3 (rescue chain) is on its way - keep waiting
+			this.#showEmpty("无匹配 — 正在尝试相关叫法…");
+			return;
+		}
+		// mid-phrase typing (has a space): keep the panel open with a hint
+		if (term.includes(" ") && Config.get("fuzzy", "always") !== "off") {
+			this.#showEmpty(`无匹配 — 正文需输入完整短语（${term}）`);
+			return;
+		}
+		this.#hide();
 	}
 
 	#showEmpty(msg) {
@@ -2194,7 +2488,8 @@ class DBTagsAutoComplete {
 
 	#hide() {
 		clearTimeout(this._bodyTimer);
-		this._bodyTimer = null;
+		clearTimeout(this._rescueTimer);
+		this._bodyTimer = this._rescueTimer = null;
 		this._bodyPending = false;
 		this.#closeImageCard();
 		hudClear();
