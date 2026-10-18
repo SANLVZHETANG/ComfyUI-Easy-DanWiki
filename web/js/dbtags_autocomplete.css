@@ -654,12 +654,18 @@ html.dbtags-noblur .dbtags-ac-preview {
 	flex-direction: column;
 	gap: 8px;
 }
-/* v0.4.8: folded settings group (native <details>) - wiki panel card */
+/* v0.4.8: folded settings group (native <details>) - wiki panel card.
+   v0.5: plain-row parity per user (改的和普通的一样) - no left rule, no
+   indent, rows align with every other line; the details triangle stays. */
 .dbtags-ac-styler-fold > summary {
 	cursor: pointer;
 	user-select: none;
 	/* v0.4.8 feat2 rework: no bold - the fold sits between plain rows (user) */
-	padding: 2px 0;
+	padding: 2px 4px;
+}
+.dbtags-ac-styler-fold > summary:hover {
+	background: rgba(127, 127, 127, 0.10);
+	border-radius: 4px;
 }
 .dbtags-ac-styler-fold[open] > summary {
 	margin-bottom: 8px;
@@ -668,8 +674,6 @@ html.dbtags-noblur .dbtags-ac-preview {
 	display: flex;
 	flex-direction: column;
 	gap: 8px;
-	padding-left: 14px;
-	border-left: 2px solid var(--dbtags-ac-border);
 }
 /* v0.4.8 feat3: native disabled grey is nearly invisible on light themes */
 .dbtags-ac-styler-fold input:disabled,
