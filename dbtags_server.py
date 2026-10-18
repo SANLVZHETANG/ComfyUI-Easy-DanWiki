@@ -166,6 +166,7 @@ async def get_image(request):
     manifest = _load_manifest()
     entry = manifest.get(tag)
     path = None
+    downgraded = False
     if isinstance(entry, dict):
         small = entry.get("small")
         large = entry.get("large")
@@ -175,13 +176,19 @@ async def get_image(request):
         path = large if size == "large" else small
         if not path:
             path = small or large
+            downgraded = path != (large if size == "large" else small)
         # graceful downgrade/upgrade: when the requested pack is absent but
         # the other exists, serve the other (no image pack should ever look
-        # like a broken slot; both packs are optional downloads)
+        # like a broken slot; both packs are optional downloads). A downgraded
+        # answer must NEVER be long-cached: the requested pack can appear
+        # later, and the URL (&v=DATA_V) does not change - a 24h-cached
+        # downgraded image would keep hiding the real large/small image for
+        # a full day (v0.5.0 user hit: large mode kept showing smalls).
         if path and not os.path.isfile(os.path.join(BASE, path)):
             other = small if size == "large" else large
             if other and os.path.isfile(os.path.join(BASE, other)):
                 path = other
+                downgraded = True
     if not path:
         _log("image 404: tag=%s" % tag)
         return web.Response(status=404, text="no image for tag",
@@ -194,11 +201,14 @@ async def get_image(request):
         _log("image 404: tag=%s file missing=%s" % (tag, path))
         return web.Response(status=404, text="file missing",
                             headers=_NO_STORE)
-    _log("image 200: tag=%s size=%s %s" % (tag, size, path))
+    _log("image 200: tag=%s size=%s %s%s" % (tag, size, path,
+                                             " [downgraded]" if downgraded else ""))
     resp = web.FileResponse(full)
     # URL already carries &v=<code version>; FileResponse adds Last-Modified
-    # + ETag, so changed files revalidate automatically once the window lapses
-    resp.headers["Cache-Control"] = _CACHE_IMAGE["Cache-Control"]
+    # + ETag, so changed files revalidate automatically once the window lapses.
+    # Downgraded (pack-missing) answers are no-store - see the comment above.
+    resp.headers["Cache-Control"] = (
+        _NO_STORE if downgraded else _CACHE_IMAGE)["Cache-Control"]
     return resp
 
 
