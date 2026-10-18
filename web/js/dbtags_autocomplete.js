@@ -17,7 +17,7 @@ store actually changes (rebuild -> users re-fetch ~25MB by design); bump
 ASSET_V for any CSS/theming change (only ~66KB). Pure-js fixes need neither
 (ComfyUI serves this file itself with ETag/Last-Modified). */
 const DATA_V = "v0.4.7e";
-const ASSET_V = "a38";
+const ASSET_V = "a39";
 {
 	const url = new URL("./dbtags_autocomplete.css", import.meta.url);
 	url.search = "?v=" + ASSET_V;
@@ -5071,14 +5071,15 @@ class Styler {
 			} catch (e) { void 0; }
 		}
 		if (!g.isConnected) return; // settings closed while probing
-		hint.textContent = "安装＝下载后解压到 ComfyUI\\custom_nodes\\ComfyUI-Easy-DanWiki\\dataset\\（与 manifest.json 同层，同名文件自动合并），装完重启 ComfyUI。状态按每类抽样 24 张探测。";
+		hint.textContent = "解压到 dataset\\ 后重启 ComfyUI；✓ 已装 · × 未装";
 		for (const s of stats) {
 			const chips = [];
 			for (const [k, arr] of [["small", s.small], ["large", s.large]]) {
 				if (!arr.length) continue;
 				const sizeName = k === "small" ? "小图" : "大图";
 				// symbol states per user: green check = installed, grey cross =
-				// not installed; no "已装/未装" words on the chips
+				// not installed; no "已装/未装" words on the chips. The chip
+				// doubles as the download button when the pack is missing.
 				let sym = "?", cls = "miss";
 				if (hits) {
 					const pair = samples.find((x) => x[0] === s && x[1] === k)[2];
@@ -5088,10 +5089,17 @@ class Styler {
 					else if (n === 0) { sym = "×"; cls = "miss"; }
 					else { sym = `! ${n}/${tot}`; cls = "part"; }
 				}
-				chips.push($el(`span.dbtags-ac-ip-chip.${cls}`, { textContent: `${sizeName} ${sym}` }));
-				if (hits && cls !== "ok") {
-					chips.push($el("button.dbtags-ac-styler-reset", {
-						textContent: k === "small" ? "下载 zip" : "分卷下载",
+				if (!hits) {
+					// server predates the probe route: nothing to offer yet
+					chips.push($el(`span.dbtags-ac-ip-chip.${cls}`, { textContent: `${sizeName} ${sym}` }));
+				} else if (cls === "ok") {
+					chips.push($el("span.dbtags-ac-ip-chip.ok", { textContent: `${sizeName} ✓` }));
+				} else {
+					chips.push($el(`button.dbtags-ac-ip-chip.${cls} dl`, {
+						textContent: `${sizeName} ${sym} ↓`,
+						title: k === "small"
+							? "点击下载 zip，解压到 dataset\\ 后重启 ComfyUI"
+							: "点击打开 Release 页，分卷全下齐后解压 .001",
 						onclick: () => window.open(k === "small"
 							? IMGPACK_DIRECT + `${s.c.key}_${k}_example-img.zip`
 							: IMGPACK_RELEASE, "_blank"),
@@ -5114,8 +5122,9 @@ class Styler {
 		// installing a pack only needs a re-probe, not a panel reopen; keep the
 		// hint line, drop every rendered block (cats + this button row)
 		g.append($el("div.dbtags-ac-styler-row", {}, [
-			$el("button.dbtags-ac-styler-reset", {
+			$el("button.dbtags-ac-ip-chip.dl", {
 				textContent: "重新检测",
+				title: "重扫磁盘安装状态",
 				onclick: () => {
 					g.querySelectorAll(":scope > :not(.dbtags-ac-styler-hint)").forEach((x) => x.remove());
 					void this.#imgpackFill(g, hint);

@@ -1960,3 +1960,17 @@ html.dbtags-noblur .dbtags-ac-hud {
 	overflow: hidden;
 	text-overflow: ellipsis;
 }
+
+/* v0.5 rework per user: the status chip doubles as the download button when
+   the pack is missing (trailing arrow, hover lift); installed stays a plain
+   span. Same capsule shape either way so rows never jump. */
+button.dbtags-ac-ip-chip {
+	cursor: pointer;
+	font-family: inherit;
+}
+.dbtags-ac-ip-chip.dl:hover {
+	background: rgba(127, 127, 127, 0.22);
+}
+.dbtags-ac-ip-chip.dl:active {
+	background: rgba(127, 127, 127, 0.30);
+}
