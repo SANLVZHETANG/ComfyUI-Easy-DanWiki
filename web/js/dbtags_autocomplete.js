@@ -4566,6 +4566,7 @@ class Styler {
 			this.#boolRow("括号键导航", "bracketNav", "true"),
 		);
 		syncCarrier();
+		this.#imgpackCard();
 		const gDanger = this.#group("重置");
 		gDanger.append($el("button.dbtags-ac-styler-reset", {
 			textContent: "全部设置恢复默认（含自定义配色）",
@@ -4617,7 +4618,6 @@ class Styler {
 			]),
 			this.fileInp,
 		);
-		this.#imgpackCard();
 		const gPerf = this.#group("性能");
 		const perfCb = $el("input", { type: "checkbox" });
 		perfCb.checked = PERF_ON;
