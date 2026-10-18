@@ -18,6 +18,11 @@ ASSET_V for any CSS/theming change (only ~66KB). Pure-js fixes need neither
 (ComfyUI serves this file itself with ETag/Last-Modified). */
 const DATA_V = "v0.4.7e";
 const ASSET_V = "a39";
+/* v0.5: image-POOL cache generation, decoupled from DATA_V (index).
+   Every /dbtags/image URL carries &v=<IMG_V>; bump when the packs
+   change (re-cuts, install-fixes, cache pollution) - pack refreshes
+   must never re-download the 25MB index. */
+const IMG_V = "v0.5.0";
 {
 	const url = new URL("./dbtags_autocomplete.css", import.meta.url);
 	url.search = "?v=" + ASSET_V;
@@ -1491,7 +1496,7 @@ class DBTagsAutoComplete {
 			return;
 		}
 		const mode = Config.get("imgMode", "large");
-		const base = `/dbtags/image?tag=${encodeURIComponent(tag.name)}&v=${DATA_V}&size=`;
+		const base = `/dbtags/image?tag=${encodeURIComponent(tag.name)}&v=${IMG_V}&size=`;
 		const setSrc = (size) => {
 			p.img.onload = () => { p.img.style.display = ""; };
 			p.img.onerror = () => { p.img.style.display = "none"; };
@@ -1841,7 +1846,7 @@ class DBTagsAutoComplete {
 
 	#openImageCard(tag, anchor) {
 		this.#closeImageCard();
-		const url = `/dbtags/image?tag=${encodeURIComponent(tag.name)}&v=${DATA_V}&size=large`;
+		const url = `/dbtags/image?tag=${encodeURIComponent(tag.name)}&v=${IMG_V}&size=large`;
 		const img = $el("img.dbtags-ac-imgcard-img", { src: url });
 		img.onerror = () => this.#closeImageCard();
 		const card = $el("div.dbtags-ac-imgcard", {}, [
@@ -2425,7 +2430,7 @@ function showLinkPreview(name, event) {
 			im.style.cssText = "width:100%;height:auto;border-radius:4px;margin-bottom:4px;display:block"
 				+ `;max-height:${sizing === "large" ? 280 : 200}px;object-fit:cover`;
 			im.onload = () => clampPrev(anchor); // fix: anchor must be passed - the bare call threw and the re-clamp never ran
-			im.src = `/dbtags/image?tag=${encodeURIComponent(tag.name)}&v=${DATA_V}&size=${sizing}`;
+			im.src = `/dbtags/image?tag=${encodeURIComponent(tag.name)}&v=${IMG_V}&size=${sizing}`;
 			_linkPrevEl.append(im);
 		}
 		if (Config.get("wikiHoverText", "true") !== "false") {
@@ -3261,7 +3266,7 @@ class Hud {
 			return;
 		}
 		this._imgShown = true;
-		const base = `/dbtags/image?tag=${encodeURIComponent(tag.name)}&v=${DATA_V}&size=`;
+		const base = `/dbtags/image?tag=${encodeURIComponent(tag.name)}&v=${IMG_V}&size=`;
 		const small = Config.get("hudImgMode", Config.get("imgMode", "large")) === "small";
 		const order = small ? ["small", "large"] : ["large", "small"];
 		const my = ++this._imgSeq;
@@ -3346,7 +3351,7 @@ class Hud {
 		if (!tag) return;
 		this._hideImgHint();
 		this.#closeImgCard();
-		const url = `/dbtags/image?tag=${encodeURIComponent(tag.name)}&v=${DATA_V}&size=large`;
+		const url = `/dbtags/image?tag=${encodeURIComponent(tag.name)}&v=${IMG_V}&size=large`;
 		const big = $el("img.dbtags-ac-imgcard-img", { src: url });
 		big.onerror = () => this.#closeImgCard();
 		const card = $el("div.dbtags-ac-imgcard", {}, [
@@ -3521,7 +3526,7 @@ function buildGroupBody(host, g, ctx) {
 		if (t && t.images && t.images.length) {
 			const img = $el("img", { alt: "" }); // fix36: no lazy - HUD tabs open from display:none and lazy shots never fire for the first rows
 			img.onerror = () => { img.remove(); cell.classList.add("dbtags-ac-gtile--noimg"); };
-			img.src = `/dbtags/image?tag=${encodeURIComponent(name)}&v=${DATA_V}&size=small`;
+			img.src = `/dbtags/image?tag=${encodeURIComponent(name)}&v=${IMG_V}&size=small`;
 			img.onclick = onView; // fix28: upper half opens the wiki sheet
 			cell.append(img);
 		} else {
