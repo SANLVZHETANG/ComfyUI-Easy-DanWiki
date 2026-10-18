@@ -5095,7 +5095,7 @@ class Styler {
 				} else if (cls === "ok") {
 					chips.push($el("span.dbtags-ac-ip-chip.ok", { textContent: `${sizeName} ✓` }));
 				} else {
-					chips.push($el(`button.dbtags-ac-ip-chip.${cls} dl`, {
+					chips.push($el(`button.dbtags-ac-ip-chip.${cls}.dl`, {
 						textContent: `${sizeName} ${sym} ↓`,
 						title: k === "small"
 							? "点击下载 zip，解压到 dataset\\ 后重启 ComfyUI"
