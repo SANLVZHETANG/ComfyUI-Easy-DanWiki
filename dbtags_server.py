@@ -231,15 +231,23 @@ async def get_font(request):
     return resp
 
 
-@PromptServer.instance.routes.get("/dbtags/imgpack")
+@PromptServer.instance.routes.post("/dbtags/imgpack")
 async def probe_imgpack(request):
     """v0.5 image-pack status probe. The frontend owns the full index (each
     tag carries cat + images), so it computes the per-category stats itself;
     this route only does the disk-side half: batch existence checks over the
-    paths it names. ?paths=tag_images/a.jpg|tag_images_large/b.jpg (max 512)
-    -> {"<path>": true/false}. Read-only, path-escape guarded like /image."""
-    raw = request.query.get("paths", "")
-    paths = [p for p in raw.split("|") if p][:512]
+    paths posted as JSON {"paths": ["tag_images/..", ..]} -> {"hits": {..}}.
+    POST, not GET: the probe list runs ~140 long paths (~8.6KB) and aiohttp
+    caps the request line at 8190 bytes - an URL that size is rejected with
+    "Status line is too long" before the handler even runs. Max 512 paths,
+    read-only, path-escape guarded like /image."""
+    try:
+        data = await request.json()
+    except Exception:
+        data = None
+    paths = data.get("paths") if isinstance(data, dict) else None
+    paths = [p for p in paths if isinstance(p, str) and p][:512] \
+        if isinstance(paths, list) else []
     base_abs = os.path.abspath(BASE)
     out = {}
     for p in paths:

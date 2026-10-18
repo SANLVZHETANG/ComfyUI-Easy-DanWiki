@@ -5060,8 +5060,14 @@ class Styler {
 		let hits = null;
 		if (probe.length) {
 			try {
-				const r = await fetch("/dbtags/imgpack?paths=" + encodeURIComponent(probe.join("|")));
-				hits = (await r.json()).hits || null;
+				// POST, not GET: ~140 long paths bust aiohttp's 8190-byte request
+				// line cap when stuffed into an URL (400 before the handler runs)
+				const r = await fetch("/dbtags/imgpack", {
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					body: JSON.stringify({ paths: probe }),
+				});
+				if (r.ok) hits = (await r.json()).hits || null;
 			} catch (e) { void 0; }
 		}
 		if (!g.isConnected) return; // settings closed while probing
