@@ -17,7 +17,7 @@ store actually changes (rebuild -> users re-fetch ~25MB by design); bump
 ASSET_V for any CSS/theming change (only ~66KB). Pure-js fixes need neither
 (ComfyUI serves this file itself with ETag/Last-Modified). */
 const DATA_V = "v0.4.7e";
-const ASSET_V = "a39";
+const ASSET_V = "a40";
 /* v0.5: image-POOL cache generation, decoupled from DATA_V (index).
    Every /dbtags/image URL carries &v=<IMG_V>; bump when the packs
    change (re-cuts, install-fixes, cache pollution) - pack refreshes
@@ -2421,7 +2421,8 @@ function showLinkPreview(name, event) {
 		// feat: hovering a wiki link shows the tag's sample image in the
 		// preview card; settings wikiHoverImg on/off + wikiHoverImgSize small/large
 		const sizing = Config.get("wikiHoverImgSize", "small") === "large" ? "large" : "small";
-		_linkPrevEl.style.width = (sizing === "large" ? 320 : 240) + "px";
+		// v0.5: card width follows the CSS panel var (style parity with the card
+		// panel per user); the hover-image size setting only changes the crop
 		if (Config.get("wikiHoverImg", "true") !== "false" && tag.images && tag.images.length) {
 			const im = $el("img", { alt: "" });
 			im.onerror = () => im.remove(); // miss/no-pack -> plain text card, never a broken slot

@@ -457,7 +457,10 @@ html.dbtags-noblur .dbtags-ac-hud {
 	background: var(--dbtags-ac-selected);
 }
 
-/* hover preview tooltip (P14) — display only, never intercept clicks */
+/* hover preview tooltip (P14) — display only, never intercept clicks.
+   v0.5: style parity with the card panel per user (改的和普通的一样) - same
+   width var / blurred translucent bg / font var / padding; structure (and
+   anything the user sees as the "三角") untouched. */
 .dbtags-ac-preview {
 	position: fixed;
 	/* v0.4.8 fix: 10001 sat UNDER the hud window (10006) and the cooperation
@@ -466,20 +469,26 @@ html.dbtags-noblur .dbtags-ac-hud {
 	   yielding to the hover big-image card (10015). */
 	z-index: 10008;
 	display: none;
-	width: 240px;
+	width: var(--dbtags-ac-panel-width);
 	background: rgba(var(--dbtags-ac-bg2-rgb), var(--dbtags-ac-alpha));
+	backdrop-filter: blur(4px);
 	border: 1px solid var(--dbtags-ac-border);
 	box-shadow: none;
 	color: var(--dbtags-ac-text);
 	font-family: var(--dbtags-ac-family);
-	font-size: 12px;
-	padding: 6px 10px;
+	font-size: var(--dbtags-ac-font);
+	padding: 8px;
 	border-radius: 4px;
 	pointer-events: none;
 }
 
+html.dbtags-noblur .dbtags-ac-preview {
+	backdrop-filter: none;
+}
+
 .dbtags-ac-preview-title {
 	font-weight: bold;
+	font-size: 13px; /* panel-title parity */
 	margin-bottom: 4px;
 	word-break: break-all;
 }
