@@ -17,7 +17,7 @@ store actually changes (rebuild -> users re-fetch ~25MB by design); bump
 ASSET_V for any CSS/theming change (only ~66KB). Pure-js fixes need neither
 (ComfyUI serves this file itself with ETag/Last-Modified). */
 const DATA_V = "v0.4.7e";
-const ASSET_V = "a43";
+const ASSET_V = "a44";
 /* v0.5: image-POOL cache generation, decoupled from DATA_V (index).
    Every /dbtags/image URL carries &v=<IMG_V>; bump when the packs
    change (re-cuts, install-fixes, cache pollution) - pack refreshes
@@ -2367,17 +2367,13 @@ class DBTagsAutoComplete {
 			}));
 		}
 		if (rescue.length) {
-			// v0.5.1: fallback hits render as labelled zones after the main
-			// list (or alone when the main list is empty), confidence order
+			// v0.5.1: fallback hits append after the main list in confidence
+			// order - NO zone headers (user: 臃肿 in a fast-moving candidate
+			// list; rows self-describe via the snippet highlight or the
+			// hit-source badge at line end)
 			rescue.sort((a, b) => (RESCUE_ORDER[a.matchType] - RESCUE_ORDER[b.matchType])
 				|| (b.tag.post_count - a.tag.post_count));
-			let zone = null;
 			for (const item of rescue) {
-				const z = RESCUE_TYPES[item.matchType];
-				if (z !== zone) {
-					zone = z;
-					rows.push($el("div.dbtags-ac-rescue-hd", { textContent: z }));
-				}
 				const row = buildItemRow(item, word);
 				row.addEventListener("click", () => this.#insert());
 				row.addEventListener("mouseenter", () => this.#setSelected(item));

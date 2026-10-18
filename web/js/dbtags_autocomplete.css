@@ -1993,18 +1993,3 @@ button.dbtags-ac-ip-chip {
 .dbtags-ac-ip-chip.dl:active {
 	background: rgba(127, 127, 127, 0.30);
 }
-
-/* v0.5.1 miss-rescue zones: small headers labelling the fallback sections
-   (相关叫法 / 相似写法 / 正文提及 / 正文片段相似) that render after the
-   main list when a query needed the rescue chain. Muted sub-colour, no
-   pointer - these are labels, not rows. */
-.dbtags-ac-rescue-hd {
-	padding: 4px 7px 1px;
-	font-size: 10px;
-	letter-spacing: 0.05em;
-	color: var(--dbtags-ac-sub);
-	user-select: none;
-	white-space: nowrap;
-	overflow: hidden;
-	text-overflow: ellipsis;
-}
