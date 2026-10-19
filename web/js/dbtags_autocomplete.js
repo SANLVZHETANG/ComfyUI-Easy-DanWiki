@@ -63,7 +63,7 @@ const IMGPACK_RELEASE = "https://github.com/SANLVZHETANG/ComfyUI-Easy-DanWiki/re
 const IMGPACK_DIRECT = "https://github.com/SANLVZHETANG/ComfyUI-Easy-DanWiki/releases/download/v0.5.0/";
 const _catReadyCbs = [];
 function enabledCatKeys() {
-	const raw = Config.get("enabledCats", "");
+	const raw = Config.get("enabledCats", "0_general,5_meta,4_character,6_copyright");
 	const keys = new Set([BASE_CAT_KEY]);       // primary library can never be off
 	if (raw === "") {
 		for (const c of _categories) if (c.default) keys.add(c.key);
@@ -286,8 +286,8 @@ function hudOpacityVal() {
 
 // HUD-only font size; "" = follow the global font size (mirrors hudOpacityVal)
 function hudFontVal() {
-	const raw = Config.get("hudFont", "");
-	const glob = Math.min(28, Math.max(9, Config.getNum("font", 13)));
+	const raw = Config.get("hudFont", 14);
+	const glob = Math.min(28, Math.max(9, Config.getNum("font", 14)));
 	if (raw === "") return glob;
 	return Math.min(28, Math.max(9, parseInt(raw, 10) || glob));
 }
@@ -435,8 +435,8 @@ function applyConfig() {
 		const preset = findUserTheme(theme);
 		if (preset && preset.colors) applyColors({ ...CUSTOM_DEFAULT, ...preset.colors });
 	}
-	const w = Config.getNum("width", 340);
-	const f = Config.getNum("font", 13);
+	const w = Config.getNum("width", 422);
+	const f = Config.getNum("font", 14);
 	const op = Math.min(100, Math.max(25, Config.getNum("opacity", 100)));
 	root.style.setProperty("--dbtags-ac-width", w + "px");
 	root.style.setProperty("--dbtags-ac-font", f + "px");
@@ -445,7 +445,7 @@ function applyConfig() {
 	// auto-disable at 100% opacity, plus a manual kill-switch at any opacity
 	root.classList.toggle("dbtags-noblur", op >= 100 || Config.get("blur", "true") === "false");
 	++_themeEpoch;
-	root.style.setProperty("--dbtags-ac-row-height", Config.getNum("rowH", 26) + "px");
+	root.style.setProperty("--dbtags-ac-row-height", Config.getNum("rowH", 30) + "px");
 	root.classList.toggle("dbtags-ac-onlight", isLightHex(
 		getComputedStyle(root).getPropertyValue("--dbtags-ac-bg"),
 	));
@@ -594,7 +594,7 @@ function applyLimit(results, term) {
 	// via EXACT match -> must pass the heat gate or they stay unfound.
 	// fix5: exact zh names too (zhtag/aliases_zh/zh), both 输入「黄苹果」and EN name
 	const exact = (term || "").trim().toLowerCase().replace(/\s+/g, "_");
-	const minPc = Config.getNum("minPost", 500);
+	const minPc = Config.getNum("minPost", 50);
 	const isExactHit = (r) => {
 		if (!exact) return false;
 		if (r.tag.name === exact) return true;
@@ -606,7 +606,7 @@ function applyLimit(results, term) {
 	const filtered = minPc > 0
 		? results.filter((r) => r.tag.post_count >= minPc || isExactHit(r))
 		: results;
-	const cap = Config.getNum("maxCount", 50);
+	const cap = Config.getNum("maxCount", 114);
 	return { list: filtered.slice(0, cap), total: filtered.length, dropped: results.length - filtered.length, minPc };
 }
 
@@ -1183,7 +1183,7 @@ function booleanQuery(body) {
 	}
 	if (PERF_ON) Perf.push({ term: "GATE " + body, ms: pr1(performance.now()), hits: out.length, fuzzy: false, seg: { scan: 0, sort: 0, fuzzyBody: 0 } });
 	out.sort((x, y) => y.tag.post_count - x.tag.post_count);
-	const cap = Math.max(3, Config.getNum("maxCount", 30));
+	const cap = Math.max(3, Config.getNum("maxCount", 114));
 	if (out.length > cap) worst = out.length;
 	return { list: out.slice(0, cap), total: out.length, dropped: 0 };
 }
@@ -2406,7 +2406,7 @@ class DBTagsAutoComplete {
 		// v0.4.8 quiet: prose typing - a long cursor term with zero hits
 		// closes the panel entirely instead of nagging 无匹配 or the
 		// body-phrase hint every keystroke (user: 写小作文一直弹无匹配)
-		const ql = parseInt(Config.get("quietLen", "10"), 10) || 0;
+		const ql = parseInt(Config.get("quietLen", "6"), 10) || 0;
 		if (ql > 0 && term.length >= ql) {
 			this.#hide();
 			return;
@@ -2597,15 +2597,15 @@ const SETTING_DEFS = {
 	theme: "retro-apple",
 	opacity: 100,
 	hudOpacity: "",
-	hudFont: "",
+	hudFont: 14,
 	hiddenThemes: "",
 	lang: "zh",
 	aliasTable: "true",
 	pyMode: "zh-first",
 	pyMinLen: 4,
 	fuzzy: "always",
-	quietLen: "10",       // v0.4.8: 0-hit terms at/above this length close the panel entirely (prose typing silence)
-	logicGate: "false",   // v0.4.9: sc:/search:/搜: opens boolean mode (and/or/not WORDS + * anchors) - DEFAULT OFF per user wrap-up (mostly redundant vs substring+multi-tag workflow; NOT/OR keep small real use)
+	quietLen: "6",        // v0.4.8: 0-hit terms at/above this length close the panel entirely (prose typing silence)
+	logicGate: "true",    // v0.4.9: sc:/search:/搜: opens boolean mode (and/or/not WORDS + * anchors) - default flipped to ON 2026-10-19 when the user's own export became the factory defaults (was DEFAULT OFF per the v0.4.9 wrap-up)
 	focusOnlyPrompt: "false", // v0.4.9: strict fallback mode - only factory-managed prompt widgets get the completion
 	showWiki: "true",
 	showSummary: "true",
@@ -2629,20 +2629,20 @@ const SETTING_DEFS = {
 	mode: "limit",
 	minPost: 50,
 	maxCount: 114,
-	enabledCats: "",   // CSV of category keys to load; "" = follow catalog.json defaults (通用 + meta)
+	enabledCats: "0_general,5_meta,4_character,6_copyright",   // CSV of category keys to load; "" = follow catalog.json defaults (通用 + meta). Default = all four since v0.5.1 (user's export); first-run download is heavier (~64MB) by design
 	imgMode: "large",
 	hudImgMode: "large",
 	wikiHoverImg: "true",    // v0.4.8: hover preview card shows the tag's sample image
-	wikiHoverImgSize: "small", // small/large
-	wikiHoverText: "true",   // v0.4.8: hover preview card keeps the text excerpt
+	wikiHoverImgSize: "large", // small/large
+	wikiHoverText: "false",  // v0.4.8: hover preview card keeps the text excerpt (default off since v0.5.1 - image-only card)
 	wikiHover: "true",       // v0.4.8: master switch - off = no card at all, native title only
 	navMode: "A",
 	widthMode: "fixed",
 	fontFamily: "MapleMonoNormal-NF-CN-Medium",
-	rowH: 24,
+	rowH: 30,
 	perf: "off",
-	width: 300,
-	font: 16,
+	width: 422,
+	font: 14,
 	customVars: '{"bg":"#f8e7ee","bg2":"#fdf0f5","border":"#e38fba","text":"#53263e","sub":"#8b4e6d","summary":"#8b4e6d","highlight":"#ec62a1","count":"#c34e81","fuzzy":"#d77160"}',
 };
 
@@ -2711,7 +2711,7 @@ function showLinkPreview(name, event) {
 		);
 		// feat: hovering a wiki link shows the tag's sample image in the
 		// preview card; settings wikiHoverImg on/off + wikiHoverImgSize small/large
-		const sizing = Config.get("wikiHoverImgSize", "small") === "large" ? "large" : "small";
+		const sizing = Config.get("wikiHoverImgSize", "large") === "large" ? "large" : "small";
 		// v0.5: card width follows the CSS panel var (style parity with the card
 		// panel per user); the hover-image size setting only changes the crop
 		if (Config.get("wikiHoverImg", "true") !== "false" && tag.images && tag.images.length) {
@@ -2725,7 +2725,7 @@ function showLinkPreview(name, event) {
 			im.src = `/dbtags/image?tag=${encodeURIComponent(tag.name)}&v=${IMG_V}&size=${sizing}`;
 			_linkPrevEl.append(im);
 		}
-		if (Config.get("wikiHoverText", "true") !== "false") {
+		if (Config.get("wikiHoverText", "false") !== "false") {
 			_linkPrevEl.append(
 				$el("div.dbtags-ac-preview-text", {
 					textContent: wikiText(tag)
@@ -4819,7 +4819,7 @@ class Styler {
 			hudFontRow,
 			hudFollowRow("跟随全局字号", () => {
 				this.#set("hudFont", "");
-				const g = Math.min(28, Math.max(9, Config.getNum("font", 13)));
+				const g = Math.min(28, Math.max(9, Config.getNum("font", 14)));
 				hudFontRange.value = String(g);
 				hudFontValEl.textContent = g + "px";
 			}),
