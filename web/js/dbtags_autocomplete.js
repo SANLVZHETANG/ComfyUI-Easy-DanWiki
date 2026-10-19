@@ -59,8 +59,8 @@ let _categories = [];            // catalog.json categories (dynamic discovery)
    packs are direct zip links; large packs ship as 600MB 7z volumes (web
    upload channel has no gh CLI), so their button opens the release page.
    Bump the tag part when re-cutting packs. */
-const IMGPACK_RELEASE = "https://github.com/SANLVZHETANG/ComfyUI-Easy-DanWiki/releases/tag/v0.5.0";
-const IMGPACK_DIRECT = "https://github.com/SANLVZHETANG/ComfyUI-Easy-DanWiki/releases/download/v0.5.0/";
+const IMGPACK_RELEASE = "https://github.com/SANLVZHETANG/ComfyUI-Easy-DanWiki/releases/tag/v0.5.1";
+const IMGPACK_DIRECT = "https://github.com/SANLVZHETANG/ComfyUI-Easy-DanWiki/releases/download/v0.5.1/";
 const _catReadyCbs = [];
 function enabledCatKeys() {
 	const raw = Config.get("enabledCats", "0_general,5_meta,4_character,6_copyright");
