@@ -3086,13 +3086,15 @@ class Hud {
 		});
 		this.img = $el("img.dbtags-ac-hud-img");
 		this.img.style.display = "none";
+		this.imgph = $el("div.dbtags-ac-imgph.dbtags-ac-imgph--hud");
+		this.imgph.style.display = "none";
 		this._imgShown = false;
 		this.zh = $el("div.dbtags-ac-hud-zh");
 		this.body = $el("div.dbtags-ac-hud-body");
 		this.gm = $el("div.dbtags-ac-panel-gm");
 		// fix20: belongs-to back ABOVE the image (user experiment); the quiet small
 		// style from fix17/18 stays - only the row position changes
-		this.scroll = $el("div.dbtags-ac-hud-scroll", {}, [this.gm, this.img, this.zh, this.body]);
+		this.scroll = $el("div.dbtags-ac-hud-scroll", {}, [this.gm, this.img, this.imgph, this.zh, this.body]);
 		this.el = $el("div.dbtags-ac-hud.dbtags-ac-hud--empty", {}, [this.head, this.tabs, this.scroll]);
 		// collapsed form: a small ball parked where the window used to be
 		this.ball = $el("div.dbtags-ac-hud-ball", {
@@ -3559,6 +3561,7 @@ class Hud {
 		this.img.classList.remove("dbtags-ac-hud-img--thumb");
 		this.img.src = "";
 		this.img.style.display = "none";
+		this.imgph.style.display = "none";
 		if (!g) {
 			this.body.replaceChildren($el("div.dbtags-ac-empty", { textContent: "标签组数据尚未加载（稍候自动就绪）" }));
 			return;
@@ -3594,6 +3597,7 @@ class Hud {
 			this.img.classList.remove("dbtags-ac-hud-img--thumb");
 			this.img.src = "";
 			this.img.style.display = "none";
+			this.imgph.style.display = "none";
 			return;
 		}
 		this.el.classList.remove("dbtags-ac-hud--empty");
@@ -3619,6 +3623,7 @@ class Hud {
 			this.img.classList.remove("dbtags-ac-hud-img--thumb");
 			this.img.src = "";
 			this.img.style.display = "none";
+			this.imgph.style.display = "none";
 		}
 		const terms = this.active === "__preview__" ? this.terms : [];
 		if (Config.get("hudWiki", "true") !== "false") {
@@ -3655,10 +3660,13 @@ class Hud {
 			this.img.classList.remove("dbtags-ac-hud-img--thumb");
 			this.img.src = "";
 			this.img.style.display = "none";
-			if (this._imgShown !== false) { this._imgShown = false; this.syncLayout(); }
+			this._imgShown = false;
+			this.syncLayout();
+			this.#armHudFetch(tag);
 			return;
 		}
 		this._imgShown = true;
+		this.imgph.style.display = "none";
 		const base = `/dbtags/image?tag=${encodeURIComponent(tag.name)}&v=${IMG_V}&size=`;
 		const small = Config.get("hudImgMode", Config.get("imgMode", "large")) === "small";
 		const order = small ? ["small", "large"] : ["large", "small"];
@@ -3671,11 +3679,13 @@ class Hud {
 				this.img.style.display = "none";
 				this._imgShown = false;
 				this.syncLayout();
+				this.#armHudFetch(tag);
 				return;
 			}
 			this.img.onload = () => {
 				if (my === this._imgSeq) {
 					this.img.style.display = "";
+					this.imgph.style.display = "none";
 					this.#fitImg();
 				}
 			};
@@ -3685,17 +3695,109 @@ class Hud {
 		tryNext();
 		this.img.classList.toggle("dbtags-ac-hud-img--thumb", small);
 		this._imgCardTag = tag;
-		// hover-to-large now works in BOTH modes: the HUD window often shrinks the
-		// image (especially 大图模式), so a dwell opens the same popup card the
-		// wiki panel uses. 无图在上面已 early-return;只有小图/只有大图时
-		// /dbtags/image 会在 large<->small 间自动回退,悬浮大图卡总能出图。
 		this.img.onmouseenter = () => this.#imgHoverIn();
 		this.img.onmouseleave = () => this.#imgHoverOut();
 		this.img.onclick = () => this.#openImgCard();
-		// (re)apply the current 图片优先 layout for THIS tag deterministically:
-		// without this the image-priority styles only appeared after an unrelated
-		// resize/toggle, so it flickered between tags (the "不稳定" bug)
 		this.syncLayout();
+	}
+
+	#armHudFetch(tag) {
+		if (!this.imgph) return;
+		if (Config.get("fetchImg", "false") !== "true") {
+			this.imgph.style.display = "none";
+			this._imgShown = false;
+			this.syncLayout();
+			return;
+		}
+		const trigger = Config.get("fetchTrigger", "auto");
+		this.imgph.style.display = "";
+		this._imgShown = false;
+		this.syncLayout();
+		if (trigger === "click") {
+			this.imgph.textContent = "点击获取预览图";
+			this.imgph.style.cursor = "pointer";
+			this.imgph.onclick = () => void this.#fetchHudPreview(tag);
+		} else {
+			this.imgph.textContent = "正在联网获取预览图…";
+			this.imgph.style.cursor = "default";
+			this.imgph.onclick = null;
+			void this.#fetchHudPreview(tag);
+		}
+	}
+
+	async #fetchHudPreview(tag) {
+		if (this._hudFetching || !this.el.isConnected) return;
+		if (!this.#current() || this.#current().name !== tag.name) return;
+		this._hudFetching = true;
+		this.imgph.textContent = "正在联网获取预览图…";
+		this.imgph.style.cursor = "default";
+		const my = ++this._imgSeq;
+		const alive = () => this._imgSeq === my && this.el.isConnected
+			&& this.#current() && this.#current().name === tag.name;
+		const ratings = Config.get("fetchRatings", "general") || "general";
+		const show = (url) => {
+			if (!alive()) { this._hudFetching = false; return; }
+			this.imgph.style.display = "none";
+			this.img.onload = () => {
+				if (!alive()) return;
+				this.img.style.display = "";
+				this.imgph.style.display = "none";
+				this._imgShown = true;
+				this._imgCardTag = tag;
+				this.#fitImg();
+				this.syncLayout();
+			};
+			this.img.onerror = () => {
+				this.img.style.display = "none";
+				this.imgph.textContent = "图片加载失败";
+				this.imgph.style.display = "";
+				this._imgShown = false;
+				this.syncLayout();
+			};
+			this.img.onmouseenter = () => this.#imgHoverIn();
+			this.img.onmouseleave = () => this.#imgHoverOut();
+			this.img.onclick = () => this.#openImgCard();
+			this.img.classList.remove("dbtags-ac-hud-img--thumb");
+			this.img.src = url;
+			this._imgShown = true;
+			this._imgCardTag = tag;
+			this.syncLayout();
+			this._hudFetching = false;
+		};
+		const miss = (reason) => {
+			this._hudFetching = false;
+			this.imgph.style.display = "";
+			this.imgph.textContent = reason === "noresults" ? "没有找到可用预览图"
+				: reason === "filtered" ? "候选图都不合适，可换个 rating 再试"
+				: "联网获取失败";
+			this._imgShown = false;
+			this.syncLayout();
+		};
+		try {
+			const r = await fetch("/dbtags/fetch", {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ tag: tag.name, ratings, cat: tag.cat }),
+			});
+			const j = await r.json().catch(() => ({}));
+			if (j.state === "hit" && j.url) return show(j.url);
+			if (j.state === "miss") return miss(j.reason);
+			if (!r.ok && j.state !== "queued") return miss("network");
+		} catch (e) {
+			return miss("network");
+		}
+		const q = `tag=${encodeURIComponent(tag.name)}&ratings=${encodeURIComponent(ratings)}`;
+		for (let i = 0; i < 40; i++) {
+			await new Promise((res) => setTimeout(res, 600));
+			if (!alive()) { this._hudFetching = false; return; }
+			try {
+				const sr = await fetch("/dbtags/fetch?" + q, { cache: "no-store" });
+				const st = await sr.json().catch(() => ({}));
+				if (st.state === "hit" && st.url) return show(st.url);
+				if (st.state === "miss") return miss(st.reason);
+			} catch (e) { /* transient */ }
+		}
+		miss("timeout");
 	}
 
 	#imgHoverIn() {

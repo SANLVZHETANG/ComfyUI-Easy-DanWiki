@@ -539,6 +539,12 @@ html.dbtags-noblur .dbtags-ac-preview {
 	flex: 0 0 auto;
 }
 
+.dbtags-ac-imgph--hud {
+	width: 100%;
+	min-height: 120px;
+	margin: 4px 0;
+}
+
 /* ---- image-priority layout (setting panelImg): old fixed quotas, whole panel scrolls ---- */
 .dbtags-ac-imgprior .dbtags-ac-panel {
 	overflow-y: auto;
