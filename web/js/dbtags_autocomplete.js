@@ -1717,15 +1717,59 @@ class DBTagsAutoComplete {
 		const trigger = Config.get("fetchTrigger", "auto");
 		p.imgph.style.display = "";
 		if (trigger === "click") {
-			p.imgph.textContent = "点击获取预览图";
-			p.imgph.style.cursor = "pointer";
-			p.imgph.onclick = () => void this.#fetchPreview(p, tag);
+			p.imgph.textContent = "正在检查缓存…";
+			p.imgph.style.cursor = "default";
+			p.imgph.onclick = null;
+			void this.#checkCachedPanel(p, tag);
 		} else {
 			p.imgph.textContent = "正在联网获取预览图…";
 			p.imgph.style.cursor = "default";
 			p.imgph.onclick = null;
 			void this.#fetchPreview(p, tag);
 		}
+	}
+
+	async #checkCachedPanel(p, tag) {
+		const ratings = Config.get("fetchRatings", "general") || "general";
+		const q = `tag=${encodeURIComponent(tag.name)}&ratings=${encodeURIComponent(ratings)}`;
+		try {
+			const r = await fetch("/dbtags/fetch?" + q, { cache: "no-store" });
+			const st = await r.json().catch(() => ({}));
+			if (p.tag !== tag || !p.el.isConnected) return;
+			if (st.state === "hit" && st.url) {
+				return this.#showFetchedPanel(p, tag, st.url);
+			}
+			if (st.state === "miss") {
+				p.imgph.textContent = st.reason === "filtered"
+					? "候选图都不合适，可换个 rating 再试" : "没有找到可用预览图";
+				p.imgph.style.cursor = "default";
+				return;
+			}
+			if (st.state === "queued" || st.state === "running") {
+				return void this.#fetchPreview(p, tag);
+			}
+		} catch (e) { /* fall through to click */ }
+		if (p.tag !== tag || !p.el.isConnected) return;
+		p.imgph.textContent = "点击获取预览图";
+		p.imgph.style.cursor = "pointer";
+		p.imgph.onclick = () => void this.#fetchPreview(p, tag);
+	}
+
+	#showFetchedPanel(p, tag, url) {
+		if (p.tag !== tag) return;
+		p._fetching = false;
+		p.imgph.style.display = "none";
+		p.imgph.onclick = null;
+		p.img.onload = () => { p.img.style.display = ""; };
+		p.img.onerror = () => {
+			p.img.style.display = "none";
+			p.imgph.textContent = "图片加载失败";
+			p.imgph.style.display = "";
+		};
+		p.img.onmouseenter = () => this.#imgHoverIn(tag, p.img);
+		p.img.onmouseleave = () => this.#imgHoverOut();
+		p.img.onclick = () => this.#openImageCard(tag, p.img);
+		p.img.src = url;
 	}
 
 	#loadImage(p, tag) {
@@ -1775,22 +1819,7 @@ class DBTagsAutoComplete {
 		p.imgph.style.display = "";
 		p.imgph.textContent = "正在联网获取预览图…";
 		const ratings = Config.get("fetchRatings", "general") || "general";
-		const show = (url) => {
-			if (p.tag !== tag) return;
-			p._fetching = false;
-			p.imgph.style.display = "none";
-			p.imgph.onclick = null;
-			p.img.onload = () => { p.img.style.display = ""; };
-			p.img.onerror = () => {
-				p.img.style.display = "none";
-				p.imgph.textContent = "图片加载失败";
-				p.imgph.style.display = "";
-			};
-			p.img.onmouseenter = () => this.#imgHoverIn(tag, p.img);
-			p.img.onmouseleave = () => this.#imgHoverOut();
-			p.img.onclick = () => this.#openImageCard(tag, p.img);
-			p.img.src = url;
-		};
+		const show = (url) => this.#showFetchedPanel(p, tag, url);
 		const miss = (reason) => {
 			p._fetching = false;
 			p.imgph.textContent = reason === "noresults" ? "没有找到可用预览图"
@@ -3714,15 +3743,76 @@ class Hud {
 		this._imgShown = false;
 		this.syncLayout();
 		if (trigger === "click") {
-			this.imgph.textContent = "点击获取预览图";
-			this.imgph.style.cursor = "pointer";
-			this.imgph.onclick = () => void this.#fetchHudPreview(tag);
+			this.imgph.textContent = "正在检查缓存…";
+			this.imgph.style.cursor = "default";
+			this.imgph.onclick = null;
+			void this.#checkHudCached(tag);
 		} else {
 			this.imgph.textContent = "正在联网获取预览图…";
 			this.imgph.style.cursor = "default";
 			this.imgph.onclick = null;
 			void this.#fetchHudPreview(tag);
 		}
+	}
+
+	async #checkHudCached(tag) {
+		const ratings = Config.get("fetchRatings", "general") || "general";
+		const q = `tag=${encodeURIComponent(tag.name)}&ratings=${encodeURIComponent(ratings)}`;
+		const alive = () => this.el.isConnected && this.#current()
+			&& this.#current().name === tag.name;
+		try {
+			const r = await fetch("/dbtags/fetch?" + q, { cache: "no-store" });
+			const st = await r.json().catch(() => ({}));
+			if (!alive()) return;
+			if (st.state === "hit" && st.url) {
+				return this.#showHudFetched(tag, st.url);
+			}
+			if (st.state === "miss") {
+				this.imgph.textContent = st.reason === "filtered"
+					? "候选图都不合适，可换个 rating 再试" : "没有找到可用预览图";
+				this.imgph.style.cursor = "default";
+				return;
+			}
+			if (st.state === "queued" || st.state === "running") {
+				return void this.#fetchHudPreview(tag);
+			}
+		} catch (e) { /* fall through to click */ }
+		if (!alive()) return;
+		this.imgph.textContent = "点击获取预览图";
+		this.imgph.style.cursor = "pointer";
+		this.imgph.onclick = () => void this.#fetchHudPreview(tag);
+	}
+
+	#showHudFetched(tag, url) {
+		this._hudFetching = false;
+		const my = ++this._imgSeq;
+		const alive = () => this._imgSeq === my && this.el.isConnected
+			&& this.#current() && this.#current().name === tag.name;
+		this.imgph.style.display = "none";
+		this.img.onload = () => {
+			if (!alive()) return;
+			this.img.style.display = "";
+			this.imgph.style.display = "none";
+			this._imgShown = true;
+			this._imgCardTag = tag;
+			this.#fitImg();
+			this.syncLayout();
+		};
+		this.img.onerror = () => {
+			this.img.style.display = "none";
+			this.imgph.textContent = "图片加载失败";
+			this.imgph.style.display = "";
+			this._imgShown = false;
+			this.syncLayout();
+		};
+		this.img.onmouseenter = () => this.#imgHoverIn();
+		this.img.onmouseleave = () => this.#imgHoverOut();
+		this.img.onclick = () => this.#openImgCard();
+		this.img.classList.remove("dbtags-ac-hud-img--thumb");
+		this.img.src = url;
+		this._imgShown = true;
+		this._imgCardTag = tag;
+		this.syncLayout();
 	}
 
 	async #fetchHudPreview(tag) {
@@ -3737,32 +3827,7 @@ class Hud {
 		const ratings = Config.get("fetchRatings", "general") || "general";
 		const show = (url) => {
 			if (!alive()) { this._hudFetching = false; return; }
-			this.imgph.style.display = "none";
-			this.img.onload = () => {
-				if (!alive()) return;
-				this.img.style.display = "";
-				this.imgph.style.display = "none";
-				this._imgShown = true;
-				this._imgCardTag = tag;
-				this.#fitImg();
-				this.syncLayout();
-			};
-			this.img.onerror = () => {
-				this.img.style.display = "none";
-				this.imgph.textContent = "图片加载失败";
-				this.imgph.style.display = "";
-				this._imgShown = false;
-				this.syncLayout();
-			};
-			this.img.onmouseenter = () => this.#imgHoverIn();
-			this.img.onmouseleave = () => this.#imgHoverOut();
-			this.img.onclick = () => this.#openImgCard();
-			this.img.classList.remove("dbtags-ac-hud-img--thumb");
-			this.img.src = url;
-			this._imgShown = true;
-			this._imgCardTag = tag;
-			this.syncLayout();
-			this._hudFetching = false;
+			this.#showHudFetched(tag, url);
 		};
 		const miss = (reason) => {
 			this._hudFetching = false;
