@@ -454,6 +454,9 @@ def _find_7z():
         return found
     for cand in (r"C:\Program Files\7-Zip\7z.exe",
                  r"C:\Program Files (x86)\7-Zip\7z.exe",
+                 os.path.expandvars(r"%LOCALAPPDATA%\Programs\7-Zip\7z.exe"),
+                 # the NVIDIA app bundles a full 7z 22.01 on this machine
+                 r"C:\Program Files\NVIDIA Corporation\NVIDIA app\7z.exe",
                  "/usr/bin/7z", "/usr/local/bin/7z"):
         if os.path.isfile(cand):
             return cand
