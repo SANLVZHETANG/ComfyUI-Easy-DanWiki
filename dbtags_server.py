@@ -295,6 +295,15 @@ IMG_RELEASE_BASE = ("https://github.com/SANLVZHETANG/ComfyUI-Easy-DanWiki"
 IMG_LARGE_VOLUMES = {"0_general": 3, "4_character": 3, "5_meta": 1}
 IMG_DL_TMP = os.path.join(BASE, ".imgpack_dl")
 IMG_7Z_ENV = "DBTAGS_7Z"
+# Official standalone 7zr (7-Zip 26.04, public domain per its banner). It is
+# cached under dataset/.tools/ so users without 7-Zip installed can still
+# unpack large packs; pin the hash so a changed URL can never ship a different
+# binary silently.
+IMG_7Z_URL = "https://www.7-zip.org/a/7zr.exe"
+IMG_7Z_SHA256 = ("256feca8e274e5da655e2a284fabafd9f554365eb164862089dacd4e"
+                 "8276d282")
+IMG_7Z_DIR = os.path.join(BASE, ".tools")
+IMG_7Z_EXE = os.path.join(IMG_7Z_DIR, "7zr.exe")
 IMG_PROXY_ENV = "DBTAGS_IMG_PROXY"
 IMG_PROXY_FILE = os.path.join(BASE, "imgpack_proxy.txt")
 IMG_PROXY_JSON = os.path.join(BASE, "imgpack_proxy.json")
@@ -449,6 +458,8 @@ def _find_7z():
     env = os.environ.get(IMG_7Z_ENV, "").strip()
     if env and os.path.isfile(env):
         return env
+    if os.path.isfile(IMG_7Z_EXE):
+        return IMG_7Z_EXE
     found = shutil.which("7z") or shutil.which("7za") or shutil.which("7z.exe")
     if found:
         return found
@@ -461,6 +472,50 @@ def _find_7z():
         if os.path.isfile(cand):
             return cand
     return None
+
+
+async def _ensure_7z(proxy=None):
+    """Return a system 7z, else download the official portable 7zr into
+    dataset/.tools/ and verify its pinned SHA256. Keeps large-pack installs
+    zero-install for users without 7-Zip."""
+    if os.path.isfile(IMG_7Z_EXE):
+        return IMG_7Z_EXE
+    system = _find_7z()
+    if system:
+        return system
+    if os.name != "nt":
+        raise RuntimeError("7-Zip/p7zip not found; install it or set %s"
+                           % IMG_7Z_ENV)
+    os.makedirs(IMG_7Z_DIR, exist_ok=True)
+    part = IMG_7Z_EXE + ".part"
+    h = hashlib.sha256()
+    timeout = aiohttp.ClientTimeout(total=90, sock_connect=15, sock_read=60)
+    try:
+        async with aiohttp.ClientSession() as sess:
+            async with sess.get(IMG_7Z_URL, proxy=proxy,
+                                timeout=timeout) as r:
+                if r.status != 200:
+                    raise RuntimeError("HTTP %s downloading 7zr"
+                                       % r.status)
+                with open(part, "wb") as f:
+                    async for chunk in r.content.iter_chunked(1 << 16):
+                        f.write(chunk)
+                        h.update(chunk)
+        if h.hexdigest().lower() != IMG_7Z_SHA256.lower():
+            raise RuntimeError("7zr checksum mismatch")
+        os.replace(part, IMG_7Z_EXE)
+        try:
+            os.chmod(IMG_7Z_EXE, 0o755)
+        except OSError:
+            pass
+        _log("portable 7zr downloaded: %s" % IMG_7Z_EXE)
+        return IMG_7Z_EXE
+    except Exception:
+        try:
+            os.remove(part)
+        except OSError:
+            pass
+        raise
 
 
 def _unpack_zip(zpath):
@@ -592,6 +647,12 @@ async def _imgpack_job(pack, files):
                 await _fetch_pack_file(sess, name, proxy)
         if _dl.get("cancel"):
             raise _DownloadCancelled()
+        if files and ".7z." in files[0]:
+            try:
+                await _ensure_7z(proxy)
+            except Exception as e:
+                raise RuntimeError(
+                    "no 7-Zip found and portable 7zr download failed: %s" % e)
         _dl["state"] = "extracting"
         _dl["files_done"] = len(files)
         count = await asyncio.to_thread(_unpack_pack, IMG_DL_TMP, files)

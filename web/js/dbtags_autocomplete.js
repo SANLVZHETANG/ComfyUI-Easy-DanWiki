@@ -5457,7 +5457,8 @@ class Styler {
 		if (btn.dataset.busy) return;
 		if (size === "large" && catKey !== "5_meta") {
 			const est = catKey === "4_character" ? "约 1.2GB" : "约 1.4GB";
-			if (!window.confirm(`${sizeName}包 ${est}，将下载并解压到 dataset/，`
+			if (!window.confirm(`${sizeName}包 ${est}，将下载并解压到 dataset/。`
+				+ "首次会自动下载便携解压器（约 0.6MB），无需安装 7-Zip；"
 				+ "需要约 3GB 临时空间。继续？")) return;
 		}
 		const pack = `${catKey}_${size}`;
