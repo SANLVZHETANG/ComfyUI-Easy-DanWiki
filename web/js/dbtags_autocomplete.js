@@ -5341,17 +5341,15 @@ class Styler {
 		} catch (e) { /* stats below degrade to what is loaded */ }
 		const stats = _categories.map((c) => {
 			const tags = _catData[c.key] || [];
-			let img = 0;
 			const small = new Set(), large = new Set();
 			for (const t of tags) {
 				if (!t.images || !t.images.length) continue;
-				img++;
 				for (const p of t.images) {
 					if (p.startsWith("tag_images_large/")) large.add(p);
 					else small.add(p);
 				}
 			}
-			return { c, tags: tags.length, img, small: [...small], large: [...large] };
+			return { c, tags: tags.length, small: [...small], large: [...large] };
 		});
 		// disk probe: stride sample (files sit under uniform hash dirs) x24 per
 		// category per size; old servers 404 this route -> statuses read unknown
@@ -5422,7 +5420,9 @@ class Styler {
 					$el("span.dbtags-ac-ip-chips", {}, chips),
 				]),
 				$el("div.dbtags-ac-ip-stats", {
-					textContent: `${s.tags.toLocaleString()} tag · ${s.img.toLocaleString()} 图`,
+					textContent: (s.small.length || s.large.length)
+						? `${s.tags.toLocaleString()} tag · 小图 ${s.small.length.toLocaleString()} · 大图 ${s.large.length.toLocaleString()}`
+						: `${s.tags.toLocaleString()} tag · 0 图`,
 				}),
 			]));
 		}
