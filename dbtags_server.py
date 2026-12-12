@@ -402,19 +402,14 @@ def _proxy_config():
     return cfg
 
 
-def _resolve_fetch_proxy():
-    """Proxy for the release downloader, resolved per request.
-
-    auto: DBTAGS_IMG_PROXY -> standard proxy env -> Windows system proxy
-          (only when ProxyEnable=1) -> legacy imgpack_proxy.txt
-    manual: the URL saved by the UI
-    off: never use a proxy
-    """
-    cfg = _proxy_config()
-    if cfg["mode"] == "off":
+def _resolve_proxy_cfg(cfg):
+    if not isinstance(cfg, dict):
+        cfg = {"mode": "auto", "url": ""}
+    if cfg.get("mode") == "off":
         return None
-    if cfg["mode"] == "manual":
-        return cfg["url"] if _valid_proxy_url(cfg["url"]) else None
+    if cfg.get("mode") == "manual":
+        url = str(cfg.get("url") or "").strip()
+        return url if _valid_proxy_url(url) else None
     for name in (IMG_PROXY_ENV, "HTTPS_PROXY", "https_proxy",
                  "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
         val = os.environ.get(name, "").strip()
@@ -437,6 +432,17 @@ def _resolve_fetch_proxy():
             pass
     legacy = _read_proxy_file()
     return legacy or None
+
+
+def _resolve_fetch_proxy():
+    """Proxy for the release downloader, resolved per request.
+
+    auto: DBTAGS_IMG_PROXY -> standard proxy env -> Windows system proxy
+          (only when ProxyEnable=1) -> legacy imgpack_proxy.txt
+    manual: the URL saved by the UI
+    off: never use a proxy
+    """
+    return _resolve_proxy_cfg(_proxy_config())
 
 
 def _find_7z():
@@ -705,6 +711,44 @@ async def set_imgpack_proxy(request):
     out["resolved"] = _resolve_fetch_proxy()
     _log("imgpack proxy set: mode=%s url=%s" % (mode, url))
     return web.json_response(out, headers=_NO_STORE)
+
+
+@PromptServer.instance.routes.post("/dbtags/imgpack/proxy/test")
+async def test_imgpack_proxy(request):
+    """HEAD the release asset through the proxy currently in the form (not
+    necessarily saved): proves reachability without downloading the pack."""
+    try:
+        data = await request.json()
+    except Exception:
+        data = None
+    if isinstance(data, dict) and data.get("mode") in ("auto", "off", "manual"):
+        cfg = {"mode": data["mode"], "url": str(data.get("url") or "").strip()}
+        if cfg["mode"] == "manual" and not _valid_proxy_url(cfg["url"]):
+            return web.json_response(
+                {"ok": False, "error": "manual proxy must be http(s)://host:port"},
+                status=400, headers=_NO_STORE)
+    else:
+        cfg = _proxy_config()
+    proxy = _resolve_proxy_cfg(cfg)
+    url = IMG_RELEASE_BASE + urllib.parse.quote(
+        "5_meta_small_example-img.zip")
+    t0 = time.time()
+    try:
+        timeout = aiohttp.ClientTimeout(total=15, sock_connect=8, sock_read=8)
+        async with aiohttp.ClientSession() as sess:
+            async with sess.head(url, proxy=proxy, timeout=timeout,
+                                 allow_redirects=True) as r:
+                status = r.status
+        ms = int((time.time() - t0) * 1000)
+        return web.json_response({
+            "ok": True, "status": status, "asset_ok": status == 200,
+            "ms": ms, "proxy": proxy,
+        }, headers=_NO_STORE)
+    except Exception as e:
+        ms = int((time.time() - t0) * 1000)
+        return web.json_response({
+            "ok": False, "error": str(e), "ms": ms, "proxy": proxy,
+        }, status=502, headers=_NO_STORE)
 
 
 def get_ext_dir(subpath=None):

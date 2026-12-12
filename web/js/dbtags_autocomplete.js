@@ -5568,8 +5568,8 @@ class Styler {
 		sel.value = mode;
 		const input = $el("input.dbtags-ac-styler-num", {
 			type: "text",
-			placeholder: "http://127.0.0.1:10809",
-			title: "手动代理地址，如 http://127.0.0.1:10809",
+			placeholder: "http://127.0.0.1:7890",
+			title: "手动代理地址；端口以你的代理软件为准（Clash 7890 / v2ray 10809）",
 		});
 		input.value = cfg?.url || "";
 		input.disabled = mode !== "manual";
@@ -5584,7 +5584,33 @@ class Styler {
 		status.style.textOverflow = "ellipsis";
 		status.style.whiteSpace = "nowrap";
 		const save = $el("button.dbtags-ac-ip-chip.dl", { textContent: "保存" });
-		save.style.marginLeft = "auto";
+		save.style.marginLeft = "0";
+		const test = $el("button.dbtags-ac-ip-chip.dl", {
+			textContent: "测试",
+			title: "用当前填写的代理测试 GitHub 资产连通性，不下载文件",
+		});
+		test.style.marginLeft = "auto";
+		test.addEventListener("click", async () => {
+			test.disabled = true;
+			test.textContent = "测试中…";
+			status.textContent = "正在连接 GitHub…";
+			try {
+				const r = await fetch("/dbtags/imgpack/proxy/test", {
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					body: JSON.stringify({ mode: sel.value, url: input.value.trim() }),
+				});
+				const j = await r.json().catch(() => ({}));
+				if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+				status.textContent = j.asset_ok
+					? `连通 ${j.status} · ${j.ms}ms`
+					: `GitHub 可达，资产 HTTP ${j.status}`;
+			} catch (e) {
+				status.textContent = `测试失败：${e?.message || e}`;
+			}
+			test.disabled = false;
+			test.textContent = "测试";
+		});
 		save.addEventListener("click", async () => {
 			save.disabled = true;
 			save.textContent = "保存中…";
@@ -5607,7 +5633,13 @@ class Styler {
 		label.style.flex = "0 0 42px";
 		return $el("div", {}, [
 			$el("div.dbtags-ac-styler-row", {}, [label, sel, input]),
-			$el("div.dbtags-ac-styler-row", {}, [status, save]),
+			$el("div.dbtags-ac-styler-row", {}, [status, test, save]),
+			$el("div.dbtags-ac-ip-stats", {
+				textContent: "自动＝跟随系统代理；软件没开系统代理时用「手动」。",
+			}),
+			$el("div.dbtags-ac-ip-stats", {
+				textContent: "手动填代理软件的 HTTP 端口，如 Clash 7890 / v2ray 10809（以本机为准）。",
+			}),
 		]);
 	}
 
