@@ -5629,17 +5629,13 @@ class Styler {
 			save.disabled = false;
 			save.textContent = "保存";
 		});
-		const label = $el("span.dbtags-ac-styler-label", { textContent: "代理" });
-		label.style.flex = "0 0 42px";
+		const label = this.#lab("代理", null,
+			"自动＝跟随系统代理；软件没开系统代理时用「手动」。"
+			+ "手动填代理软件的 HTTP 端口，如 Clash 7890 / v2ray 10809（以本机为准）。");
+		label.style.flex = "0 0 58px";
 		return $el("div", {}, [
 			$el("div.dbtags-ac-styler-row", {}, [label, sel, input]),
 			$el("div.dbtags-ac-styler-row", {}, [status, test, save]),
-			$el("div.dbtags-ac-ip-stats", {
-				textContent: "自动＝跟随系统代理；软件没开系统代理时用「手动」。",
-			}),
-			$el("div.dbtags-ac-ip-stats", {
-				textContent: "手动填代理软件的 HTTP 端口，如 Clash 7890 / v2ray 10809（以本机为准）。",
-			}),
 		]);
 	}
 
