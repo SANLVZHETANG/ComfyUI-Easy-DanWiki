@@ -851,6 +851,10 @@ IMG_FETCH_ONLY = ("id,score,fav_count,rating,image_width,image_height,"
                   "file_ext,file_size,is_banned,is_deleted,is_flagged,"
                   "is_pending,has_children,md5,media_asset,"
                   "tag_count_character,tag_string_general")
+# general tags do not need the big tag strings -> much smaller/faster responses
+IMG_FETCH_ONLY_LEAN = ("id,score,fav_count,rating,image_width,image_height,"
+                       "file_ext,file_size,is_banned,is_deleted,is_flagged,"
+                       "is_pending,has_children,md5,media_asset")
 IMG_NEG_TTL = {"noresults": 14 * 86400, "filtered": 7 * 86400,
                "network": 6 * 3600, "forbidden": 6 * 3600}
 
@@ -1084,10 +1088,13 @@ def _rank_fetch_posts(posts, cat):
 
 async def _fetch_danbooru(tag, ratings, cat, proxy):
     q = tag + " rating:" + ratings + " order:score"
+    only = IMG_FETCH_ONLY if cat == 4 else IMG_FETCH_ONLY_LEAN
+    limit = "50" if cat == 4 else "20"
     api = ("https://danbooru.donmai.us/posts.json?"
-           + urllib.parse.urlencode({"tags": q, "limit": "50",
-                                     "only": IMG_FETCH_ONLY}))
+           + urllib.parse.urlencode({"tags": q, "limit": limit,
+                                     "only": only}))
     timeout = aiohttp.ClientTimeout(total=25, sock_connect=8, sock_read=15)
+    buf = None
     async with aiohttp.ClientSession() as sess:
         async with sess.get(api, proxy=proxy, timeout=timeout,
                             headers={"User-Agent": IMG_FETCH_UA}) as r:
@@ -1098,29 +1105,27 @@ async def _fetch_danbooru(tag, ratings, cat, proxy):
             if r.status != 200:
                 raise _FetchMiss("network", "HTTP %s from Danbooru" % r.status)
             posts = await r.json()
-    if not isinstance(posts, list):
-        posts = []
-    chosen, cands = _rank_fetch_posts(posts, cat)
-    if not chosen:
-        raise _FetchMiss("noresults" if not posts else "filtered",
-                         "%d posts, %d usable" % (len(posts), len(cands)))
+        if not isinstance(posts, list):
+            posts = []
+        chosen, cands = _rank_fetch_posts(posts, cat)
+        if not chosen:
+            raise _FetchMiss("noresults" if not posts else "filtered",
+                             "%d posts, %d usable" % (len(posts), len(cands)))
 
-    p = chosen
-    typ, url = _fetch_variant(p)
-    u = urllib.parse.urlparse(url)
-    if u.scheme != "https" or u.hostname not in ("cdn.donmai.us",
-                                                 "danbooru.donmai.us"):
-        raise _FetchMiss("filtered", "untrusted image host: %s" % u.hostname)
-    md5 = p.get("md5") or hashlib.md5(url.encode()).hexdigest()
-    sub = os.path.join(IMG_CACHE_DIR, md5[:2], md5[2:4])
-    os.makedirs(sub, exist_ok=True)
-    ext = "webp" if ".webp" in url else ("png" if p.get("file_ext") == "png"
-                                         else "jpg")
-    large_path = os.path.join(sub, md5 + "." + ext)
-    small_path = os.path.join(sub, md5 + "_s.jpg")
-    if not os.path.isfile(large_path):
-        timeout = aiohttp.ClientTimeout(total=25, sock_connect=8, sock_read=15)
-        async with aiohttp.ClientSession() as sess:
+        p = chosen
+        typ, url = _fetch_variant(p)
+        u = urllib.parse.urlparse(url)
+        if u.scheme != "https" or u.hostname not in ("cdn.donmai.us",
+                                                     "danbooru.donmai.us"):
+            raise _FetchMiss("filtered", "untrusted image host: %s" % u.hostname)
+        md5 = p.get("md5") or hashlib.md5(url.encode()).hexdigest()
+        sub = os.path.join(IMG_CACHE_DIR, md5[:2], md5[2:4])
+        os.makedirs(sub, exist_ok=True)
+        ext = "webp" if ".webp" in url else ("png" if p.get("file_ext") == "png"
+                                             else "jpg")
+        large_path = os.path.join(sub, md5 + "." + ext)
+        small_path = os.path.join(sub, md5 + "_s.jpg")
+        if not os.path.isfile(large_path):
             async with sess.get(url, proxy=proxy, timeout=timeout,
                                 headers={"User-Agent": IMG_FETCH_UA}) as r:
                 if r.status != 200:
@@ -1133,6 +1138,7 @@ async def _fetch_danbooru(tag, ratings, cat, proxy):
                     buf.extend(chunk)
                     if len(buf) > 800 * 1024:
                         raise _FetchMiss("filtered", "image over 800KB")
+    if buf is not None:
         if len(buf) > 800 * 1024:
             raise _FetchMiss("filtered", "image over 800KB")
         tmp = large_path + ".part"
