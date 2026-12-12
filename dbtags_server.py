@@ -1061,11 +1061,21 @@ def _fetch_usable(p):
     return True
 
 
+def _rating_rank(p):
+    return {"g": 0, "s": 1, "q": 2, "e": 3}.get(p.get("rating"), 9)
+
+
+def _rank_key(p):
+    # rating priority first (general -> sensitive -> questionable -> explicit),
+    # then the content score. Disabled ratings never reach this list.
+    return (_rating_rank(p), -p["_fetch_score"])
+
+
 def _rank_fetch_posts(posts, cat):
     cands = [p for p in posts if _fetch_usable(p)]
     for p in cands:
         p["_fetch_score"] = _fetch_score(p, cat)
-    cands.sort(key=lambda p: -p["_fetch_score"])
+    cands.sort(key=_rank_key)
     if cat != 4:
         return (cands[0] if cands else None), cands
     cands = [p for p in cands if not (IMG_FETCH_MULTI & _fetch_tags(p))]
@@ -1082,6 +1092,7 @@ def _rank_fetch_posts(posts, cat):
     ]
     for tier in tiers:
         if tier:
+            tier.sort(key=_rank_key)
             return tier[0], cands
     return None, cands
 

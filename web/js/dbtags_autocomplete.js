@@ -5607,7 +5607,7 @@ class Styler {
 			.split(",").map((x) => x.trim()).filter(Boolean));
 		const rr = $el("div.dbtags-ac-styler-row", {}, [
 			this.#lab("内容分级", "fetchRatings",
-				"general 默认；sensitive/questionable/explicit 由你决定。勾选后可能显示敏感/成人内容。"),
+				"优先级：全年龄 → 敏感 → 存疑 → 成人；取消勾选即关闭该级。勾选后可能显示敏感/成人内容。"),
 		]);
 		const cbs = [];
 		for (const [v, label] of [
@@ -5631,6 +5631,9 @@ class Styler {
 				alignItems: "center", fontSize: "12px" } }, [cb, label]));
 		}
 		g.append(rr);
+		g.append($el("div.dbtags-ac-styler-hint", {
+			textContent: "优先级：全年龄 → 敏感 → 存疑 → 成人；取消勾选即关闭该级。",
+		}));
 		const stats = $el("span.dbtags-ac-ip-stats", { textContent: "缓存读取中…" });
 		const refresh = async () => {
 			try {
