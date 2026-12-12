@@ -294,6 +294,8 @@ IMG_RELEASE_BASE = ("https://github.com/SANLVZHETANG/ComfyUI-Easy-DanWiki"
 IMG_LARGE_VOLUMES = {"0_general": 3, "4_character": 3, "5_meta": 1}
 IMG_DL_TMP = os.path.join(BASE, ".imgpack_dl")
 IMG_7Z_ENV = "DBTAGS_7Z"
+IMG_PROXY_ENV = "DBTAGS_IMG_PROXY"
+IMG_PROXY_FILE = os.path.join(BASE, "imgpack_proxy.txt")
 # peak disk need: archive(s) on disk + the unpacked copy (unpacked is ~same
 # size, images are already compressed); keep a small margin on top.
 IMG_DISK_NEED = {"small": 400 * 1024 ** 2, "large": 3200 * 1024 ** 2}
@@ -351,6 +353,47 @@ def _safe_member_path(name):
     return full
 
 
+def _resolve_fetch_proxy():
+    """Proxy for the release downloader, resolved per request so a local
+    override file can be edited without restarting ComfyUI.
+
+    Order: explicit env -> <dataset>/imgpack_proxy.txt -> standard env ->
+    Windows system proxy (only when ProxyEnable=1). The registry is read
+    because this machine's v2ray port is listening while the system toggle
+    is off; the file is the explicit escape hatch for that state.
+    """
+    for name in (IMG_PROXY_ENV, "HTTPS_PROXY", "https_proxy",
+                 "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+        val = os.environ.get(name, "").strip()
+        if val:
+            return val
+    try:
+        if os.path.isfile(IMG_PROXY_FILE):
+            with open(IMG_PROXY_FILE, "r", encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if line and not line.startswith("#"):
+                        return line
+    except OSError:
+        pass
+    if os.name == "nt":
+        try:
+            import winreg
+            key = winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\CurrentVersion\Internet Settings")
+            enabled = winreg.QueryValueEx(key, "ProxyEnable")[0]
+            if enabled:
+                server = winreg.QueryValueEx(key, "ProxyServer")[0]
+                parts = dict(p.split("=", 1) for p in server.split(";") if "=" in p)
+                server = parts.get("https") or parts.get("http") or server
+                if server:
+                    return server if "://" in server else "http://" + server
+        except Exception:
+            pass
+    return None
+
+
 def _find_7z():
     env = os.environ.get(IMG_7Z_ENV, "").strip()
     if env and os.path.isfile(env):
@@ -403,12 +446,12 @@ def _unpack_pack(tmp, files):
     raise RuntimeError("unknown pack format: %s" % first)
 
 
-async def _fetch_pack_file(sess, name):
+async def _fetch_pack_file(sess, name, proxy=None):
     url = IMG_RELEASE_BASE + urllib.parse.quote(name)
     dest = os.path.join(IMG_DL_TMP, name)
     part = dest + ".part"
     timeout = aiohttp.ClientTimeout(total=None, sock_connect=30, sock_read=120)
-    async with sess.get(url, timeout=timeout) as r:
+    async with sess.get(url, timeout=timeout, proxy=proxy) as r:
         if r.status != 200:
             raise RuntimeError("HTTP %s for %s (release not published yet?)"
                                % (r.status, name))
@@ -431,6 +474,7 @@ async def _fetch_pack_file(sess, name):
 
 
 async def _imgpack_job(pack, files):
+    proxy = _resolve_fetch_proxy()
     try:
         shutil.rmtree(IMG_DL_TMP, ignore_errors=True)
         os.makedirs(IMG_DL_TMP, exist_ok=True)
@@ -438,14 +482,20 @@ async def _imgpack_job(pack, files):
             for i, name in enumerate(files):
                 _dl["file"] = name
                 _dl["files_done"] = i
-                await _fetch_pack_file(sess, name)
+                await _fetch_pack_file(sess, name, proxy)
         _dl["state"] = "extracting"
         _dl["files_done"] = len(files)
         count = await asyncio.to_thread(_unpack_pack, IMG_DL_TMP, files)
         _dl.update(state="done", finished=time.time())
         _log("imgpack install done: %s (%d files unpacked)" % (pack, count))
     except Exception as e:
-        _dl.update(state="error", error=str(e), finished=time.time())
+        msg = str(e)
+        if not proxy and any(k in msg.lower() for k in
+                             ("cannot connect", "timeout", "timed out", "超时")):
+            msg += (" - GitHub is unreachable directly; create "
+                    "dataset/imgpack_proxy.txt with http://127.0.0.1:10809 "
+                    "or set %s" % IMG_PROXY_ENV)
+        _dl.update(state="error", error=msg, finished=time.time())
         _log("imgpack install failed: %s: %r" % (pack, e))
     finally:
         shutil.rmtree(IMG_DL_TMP, ignore_errors=True)
