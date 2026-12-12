@@ -5327,7 +5327,7 @@ class Styler {
 	   unpacks straight into dataset/ (browser JS cannot write there); the old
 	   deep link stays as the fallback for servers without the route. ------ */
 	#imgpackCard() {
-		const g = this.#group("示例图包");
+		const g = this.#group("预览图");
 		const hint = $el("div.dbtags-ac-styler-hint", { textContent: "正在统计各分类图包…" });
 		g.append(hint);
 		void this.#imgpackFill(g, hint);
@@ -5384,7 +5384,8 @@ class Styler {
 			if (pr.ok) proxyCfg = await pr.json();
 		} catch (e) { void 0; }
 		if (!g.isConnected) return;
-		hint.textContent = "点 × 自动下载/续传；✓ 已装 · × 未装 · ! 不完整";
+		hint.textContent = "";
+		hint.style.display = "none";
 		for (const s of stats) {
 			const chips = [];
 			for (const [k, arr] of [["small", s.small], ["large", s.large]]) {
@@ -5404,13 +5405,24 @@ class Styler {
 				}
 				if (!hits) {
 					// server predates the probe route: nothing to offer yet
-					chips.push($el(`span.dbtags-ac-ip-chip.${cls}`, { textContent: `${sizeName} ${sym}` }));
+					chips.push($el(`span.dbtags-ac-ip-chip.${cls}`, {
+						textContent: `${sizeName} ${sym}`,
+						title: "状态未知：当前服务端不支持安装探测",
+					}));
 				} else if (cls === "ok") {
-					chips.push($el("span.dbtags-ac-ip-chip.ok", { textContent: `${sizeName} ✓` }));
+					chips.push($el("span.dbtags-ac-ip-chip.ok", {
+						textContent: `${sizeName} ✓`,
+						title: "已安装",
+					}));
 				} else {
+					const how = k === "large"
+						? "自动下载 7z 分卷并解压（自动准备便携解压器，无需安装 7-Zip）"
+						: "自动下载 zip 并解压";
 					const btn = $el(`button.dbtags-ac-ip-chip.${cls}.dl`, {
 						textContent: `${sizeName} ${sym} ↓`,
-						title: "点击由服务器自动下载并解压到 dataset/；大图分卷需要本机装有 7-Zip",
+						title: cls === "part"
+							? `不完整；点击继续安装（${how}，支持断点续传）`
+							: `未安装；点击${how}`,
 					});
 					btn.addEventListener("click",
 						() => void this.#imgpackDownload(s.c.key, k, btn, hint, sizeName));
@@ -5418,7 +5430,10 @@ class Styler {
 				}
 			}
 			if (!s.small.length && !s.large.length) {
-				chips.push($el("span.dbtags-ac-ip-chip.miss", { textContent: "图源待补" }));
+				chips.push($el("span.dbtags-ac-ip-chip.miss", {
+					textContent: "图源待补",
+					title: "该分类暂无可下载图源",
+				}));
 			}
 			g.append($el("div.dbtags-ac-ip-cat", {}, [
 				$el("div.dbtags-ac-ip-head", {}, [
@@ -5478,6 +5493,7 @@ class Styler {
 				// server predates the installer: keep the guide-style behavior
 				delete btn.dataset.busy;
 				btn.textContent = original;
+				hint.style.display = "";
 				hint.textContent = "当前服务端不支持自动安装，已打开手动下载";
 				fallback();
 				return;
@@ -5487,6 +5503,7 @@ class Styler {
 		} catch (e) {
 			delete btn.dataset.busy;
 			btn.textContent = original;
+			hint.style.display = "";
 			hint.textContent = `下载失败：${e?.message || e}`;
 			return;
 		}
@@ -5505,9 +5522,12 @@ class Styler {
 			} catch (e) {
 				cancelBtn.disabled = false;
 				cancelBtn.textContent = "取消";
+				hint.style.display = "";
 				hint.textContent = `取消失败：${e?.message || e}`;
 			}
 		});
+		hint.style.display = "";
+		hint.textContent = "";
 		hint.append(" ", cancelBtn);
 		const timer = setInterval(async () => {
 			if (!btn.isConnected) { clearInterval(timer); return; } // panel closed
@@ -5524,7 +5544,12 @@ class Styler {
 				delete btn.dataset.busy;
 				btn.textContent = original;
 				cancelBtn.remove();
-				if (msg) hint.textContent = msg;
+				if (msg) {
+					hint.style.display = "";
+					hint.textContent = msg;
+				} else {
+					hint.style.display = "none";
+				}
 			};
 			if (st.state === "idle") {
 				stop("安装中断（服务可能重启过），请重试");
@@ -5547,6 +5572,7 @@ class Styler {
 				clearInterval(timer);
 				delete btn.dataset.busy;
 				cancelBtn.remove();
+				hint.style.display = "";
 				hint.textContent = "安装完成，正在重新检测…";
 				const g = hint.parentElement;
 				if (!g?.isConnected) return;
