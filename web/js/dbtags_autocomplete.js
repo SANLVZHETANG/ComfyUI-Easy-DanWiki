@@ -1710,11 +1710,11 @@ class DBTagsAutoComplete {
 
 	#armFetch(p, tag) {
 		if (!p.imgph) return;
-		if (Config.get("fetchImg", "false") !== "true") {
+		if (Config.get("fetchImg", "true") !== "true") {
 			p.imgph.style.display = "none";
 			return;
 		}
-		const trigger = Config.get("fetchTrigger", "auto");
+		const trigger = Config.get("fetchTrigger", "click");
 		p.imgph.style.display = "";
 		if (trigger === "click") {
 			p.imgph.textContent = "正在检查缓存…";
@@ -1730,7 +1730,7 @@ class DBTagsAutoComplete {
 	}
 
 	async #checkCachedPanel(p, tag) {
-		const ratings = Config.get("fetchRatings", "general") || "general";
+		const ratings = Config.get("fetchRatings", "general,sensitive,questionable,explicit") || "general,sensitive,questionable,explicit";
 		const q = `tag=${encodeURIComponent(tag.name)}&ratings=${encodeURIComponent(ratings)}`;
 		try {
 			const r = await fetch("/dbtags/fetch?" + q, { cache: "no-store" });
@@ -1820,7 +1820,7 @@ class DBTagsAutoComplete {
 		p._fetching = true;
 		p.imgph.style.display = "";
 		p.imgph.textContent = "正在联网获取预览图…";
-		const ratings = Config.get("fetchRatings", "general") || "general";
+		const ratings = Config.get("fetchRatings", "general,sensitive,questionable,explicit") || "general,sensitive,questionable,explicit";
 		const show = (url) => this.#showFetchedPanel(p, tag, url);
 		const miss = (reason) => {
 			p._fetching = false;
@@ -2197,7 +2197,7 @@ class DBTagsAutoComplete {
 	#openImageCard(tag, anchor) {
 		this.#closeImageCard();
 		const url = (anchor && anchor.dataset && anchor.dataset.largeUrl)
-			|| `/dbtags/image?tag=${encodeURIComponent(tag.name)}&v=${IMG_V}&size=large&r=${encodeURIComponent(Config.get("fetchRatings", "general"))}`;
+			|| `/dbtags/image?tag=${encodeURIComponent(tag.name)}&v=${IMG_V}&size=large&r=${encodeURIComponent(Config.get("fetchRatings", "general,sensitive,questionable,explicit"))}`;
 		const img = $el("img.dbtags-ac-imgcard-img", { src: url });
 		img.onerror = () => this.#closeImageCard();
 		const card = $el("div.dbtags-ac-imgcard", {}, [
@@ -2742,9 +2742,9 @@ const SETTING_DEFS = {
 	showImage: "true",
 	showLinks: "true",
 	panelImg: "true",
-	fetchImg: "false",       // v0.5.3: detail-page missing image -> fetch one Danbooru preview
-	fetchTrigger: "auto",    // auto = immediately on detail page, click = wait for the placeholder click
-	fetchRatings: "general", // CSV of general,sensitive,questionable,explicit; user choice
+	fetchImg: "true",        // v0.5.3: detail-page missing image -> fetch one Danbooru preview (default on)
+	fetchTrigger: "click",   // auto = immediately on detail page, click = wait for the placeholder click (default click)
+	fetchRatings: "general,sensitive,questionable,explicit", // CSV; default all levels, user can turn each off
 	blur: "false",
 	bracketNav: "true",
 	hudMode: "true",
@@ -3736,13 +3736,13 @@ class Hud {
 
 	#armHudFetch(tag) {
 		if (!this.imgph) return;
-		if (Config.get("fetchImg", "false") !== "true") {
+		if (Config.get("fetchImg", "true") !== "true") {
 			this.imgph.style.display = "none";
 			this._imgShown = false;
 			this.syncLayout();
 			return;
 		}
-		const trigger = Config.get("fetchTrigger", "auto");
+		const trigger = Config.get("fetchTrigger", "click");
 		this.imgph.style.display = "";
 		this._imgShown = false;
 		this.syncLayout();
@@ -3760,7 +3760,7 @@ class Hud {
 	}
 
 	async #checkHudCached(tag) {
-		const ratings = Config.get("fetchRatings", "general") || "general";
+		const ratings = Config.get("fetchRatings", "general,sensitive,questionable,explicit") || "general,sensitive,questionable,explicit";
 		const q = `tag=${encodeURIComponent(tag.name)}&ratings=${encodeURIComponent(ratings)}`;
 		const alive = () => this.el.isConnected && this.#current()
 			&& this.#current().name === tag.name;
@@ -3829,7 +3829,7 @@ class Hud {
 		const my = ++this._imgSeq;
 		const alive = () => this._imgSeq === my && this.el.isConnected
 			&& this.#current() && this.#current().name === tag.name;
-		const ratings = Config.get("fetchRatings", "general") || "general";
+		const ratings = Config.get("fetchRatings", "general,sensitive,questionable,explicit") || "general,sensitive,questionable,explicit";
 		const show = (url) => {
 			if (!alive()) { this._hudFetching = false; return; }
 			this.#showHudFetched(tag, url);
@@ -3917,7 +3917,7 @@ class Hud {
 		this._hideImgHint();
 		this.#closeImgCard();
 		const url = (this.img.dataset && this.img.dataset.largeUrl)
-			|| `/dbtags/image?tag=${encodeURIComponent(tag.name)}&v=${IMG_V}&size=large&r=${encodeURIComponent(Config.get("fetchRatings", "general"))}`;
+			|| `/dbtags/image?tag=${encodeURIComponent(tag.name)}&v=${IMG_V}&size=large&r=${encodeURIComponent(Config.get("fetchRatings", "general,sensitive,questionable,explicit"))}`;
 		const big = $el("img.dbtags-ac-imgcard-img", { src: url });
 		big.onerror = () => this.#closeImgCard();
 		const card = $el("div.dbtags-ac-imgcard", {}, [
@@ -5600,16 +5600,13 @@ class Styler {
 	   placeholder and wait for the user to click it. */
 	#fetchCard() {
 		const g = this.#group("预览图补全");
-		g.append($el("div.dbtags-ac-styler-hint", {
-			textContent: "详细页没有图时，从 Danbooru 取一张代表图并缓存在本地。",
-		}));
-		g.append(this.#boolRow("启用联网补图", "fetchImg", "false",
-			"关闭时完全不出网；开启后按下面的触发方式获取"));
+		g.append(this.#boolRow("启用联网补图", "fetchImg", "true",
+			"详细页没有图时，从 Danbooru 取一张代表图并缓存在本地；关闭时完全不出网。"));
 		g.append(this.#comboRow("触发方式", "fetchTrigger", [
 			["auto", "立即获取"],
 			["click", "点击占位后获取"],
-		], "auto"));
-		const cur = new Set((Config.get("fetchRatings", "general") || "general")
+		], "click"));
+		const cur = new Set((Config.get("fetchRatings", "general,sensitive,questionable,explicit") || "general,sensitive,questionable,explicit")
 			.split(",").map((x) => x.trim()).filter(Boolean));
 		const rr = $el("div.dbtags-ac-styler-row", {}, [
 			this.#lab("内容分级", "fetchRatings",
