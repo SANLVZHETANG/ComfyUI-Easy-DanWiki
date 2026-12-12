@@ -2,11 +2,16 @@
 """
 Backend routes for the danbooru autocomplete extension.
 
-READ-ONLY on the dataset. Serves:
-  GET /dbtags/status   -> json status (index info, manifest info, uptime)
-  GET /dbtags/image    -> example image for a tag (whitelisted via manifest)
-  GET /dbtags/fonts    -> font file names in the plugin fonts/ dir
-  GET /dbtags/font     -> one font file (?name=, extension whitelisted)
+READ-ONLY on the dataset except for the v0.5.2 image-pack installer
+(POST /dbtags/imgpack/download), which downloads a release asset and unpacks
+it into the dataset root. Serves:
+  GET  /dbtags/status   -> json status (index info, manifest info, uptime)
+  GET  /dbtags/image    -> example image for a tag (whitelisted via manifest)
+  GET  /dbtags/fonts    -> font file names in the plugin fonts/ dir
+  GET  /dbtags/font     -> one font file (?name=, extension whitelisted)
+  POST /dbtags/imgpack  -> batch exists probe for the image-pack card
+  POST /dbtags/imgpack/download -> start auto-install of one pack
+  GET  /dbtags/imgpack/download -> installer progress/state
 
 The dataset root (manifest.json + tag_images/ + tag_images_large/) is
 resolved with no configuration:
@@ -20,10 +25,17 @@ Each request re-verifies the resolved file, so a missing image pack simply
 Optional debug log (only when $DBTAGS_DEBUG is set) writes to debug.log.
 """
 
+import asyncio
 import json
 import os
+import re
+import shutil
+import subprocess
 import time
+import urllib.parse
+import zipfile
 
+import aiohttp
 from aiohttp import web
 from server import PromptServer
 
@@ -264,6 +276,222 @@ async def probe_imgpack(request):
         full = os.path.abspath(os.path.join(BASE, p))
         out[p] = full.startswith(base_abs + os.sep) and os.path.isfile(full)
     return web.json_response({"ok": True, "hits": out}, headers=_NO_STORE)
+
+
+# ---- v0.5.2 image-pack auto-install -----------------------------------------
+# The card used to deep-link the release page; installing then meant a manual
+# download + unzip + restart. This pair of routes does the download server-side
+# (the browser cannot write into dataset/), unpacks it in place and lets the
+# frontend re-probe the disk when the job finishes.
+#
+# Keep these two tag/base values in sync with IMGPACK_RELEASE / IMGPACK_DIRECT
+# in web/js/dbtags_autocomplete.js (assets are cut per release, not per code
+# version - the v0.5.1 release also carries the v0.5.2 installer's payload).
+IMG_RELEASE_TAG = "v0.5.1"
+IMG_RELEASE_BASE = ("https://github.com/SANLVZHETANG/ComfyUI-Easy-DanWiki"
+                    "/releases/download/%s/" % IMG_RELEASE_TAG)
+# Large packs are 600MB .7z volumes; the v0.5.1 cut has these counts.
+IMG_LARGE_VOLUMES = {"0_general": 3, "4_character": 3, "5_meta": 1}
+IMG_DL_TMP = os.path.join(BASE, ".imgpack_dl")
+IMG_7Z_ENV = "DBTAGS_7Z"
+# peak disk need: archive(s) on disk + the unpacked copy (unpacked is ~same
+# size, images are already compressed); keep a small margin on top.
+IMG_DISK_NEED = {"small": 400 * 1024 ** 2, "large": 3200 * 1024 ** 2}
+
+_dl = {
+    "state": "idle",       # idle | downloading | extracting | done | error
+    "pack": None,
+    "file": None,
+    "files_done": 0,
+    "files_total": 0,
+    "bytes": 0,            # cumulative, all files in this job
+    "total_bytes": 0,      # cumulative, grows as each file's length is known
+    "file_bytes": 0,
+    "file_total": 0,
+    "error": None,
+    "started": None,
+    "finished": None,
+}
+_dl_task = None
+
+
+def _pack_files(pack):
+    """'<catalog key>_<small|large>' -> release asset names, else None.
+    Whitelisted on purpose: the route must never become an open proxy that
+    downloads arbitrary URLs onto the user's disk."""
+    if not isinstance(pack, str):
+        return None
+    key, _, size = pack.rpartition("_")
+    if not key or size not in ("small", "large"):
+        return None
+    keys = {c.get("key") for c in _load_catalog() if isinstance(c, dict)}
+    if key not in keys:
+        return None
+    if size == "small":
+        return ["%s_small_example-img.zip" % key]
+    n = IMG_LARGE_VOLUMES.get(key)
+    if not n:
+        return None
+    return ["%s_large_example-img.7z.%03d" % (key, i + 1) for i in range(n)]
+
+
+def _safe_member_path(name):
+    """Archive member -> absolute path under BASE, rejecting absolute paths,
+    drive letters and any '..' component (zip-slip)."""
+    name = name.replace("\\", "/")
+    if name.startswith("/") or re.match(r"^[A-Za-z]:", name):
+        raise RuntimeError("unsafe archive path: %s" % name)
+    parts = [p for p in name.split("/") if p not in ("", ".")]
+    if not parts or any(p == ".." for p in parts):
+        raise RuntimeError("unsafe archive path: %s" % name)
+    base_abs = os.path.abspath(BASE)
+    full = os.path.abspath(os.path.join(base_abs, *parts))
+    if not full.startswith(base_abs + os.sep):
+        raise RuntimeError("unsafe archive path: %s" % name)
+    return full
+
+
+def _find_7z():
+    env = os.environ.get(IMG_7Z_ENV, "").strip()
+    if env and os.path.isfile(env):
+        return env
+    found = shutil.which("7z") or shutil.which("7za") or shutil.which("7z.exe")
+    if found:
+        return found
+    for cand in (r"C:\Program Files\7-Zip\7z.exe",
+                 r"C:\Program Files (x86)\7-Zip\7z.exe",
+                 "/usr/bin/7z", "/usr/local/bin/7z"):
+        if os.path.isfile(cand):
+            return cand
+    return None
+
+
+def _unpack_zip(zpath):
+    count = 0
+    with zipfile.ZipFile(zpath) as z:
+        for info in z.infolist():
+            if info.is_dir():
+                continue
+            target = _safe_member_path(info.filename)
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            with z.open(info) as src, open(target, "wb") as dst:
+                shutil.copyfileobj(src, dst, 1 << 20)
+            count += 1
+    return count
+
+
+def _unpack_7z(tmp, first):
+    exe = _find_7z()
+    if not exe:
+        raise RuntimeError("7-Zip not found: install 7-Zip (or set %s) and "
+                           "retry, or download the volumes manually" % IMG_7Z_ENV)
+    r = subprocess.run([exe, "x", os.path.join(tmp, first), "-o" + BASE, "-y"],
+                       capture_output=True, text=True, errors="replace",
+                       timeout=1800, cwd=tmp)
+    if r.returncode != 0:
+        tail = (r.stderr or r.stdout or "").strip().splitlines()[-3:]
+        raise RuntimeError("7z failed (rc=%d): %s" % (r.returncode, " | ".join(tail)))
+    return 0
+
+
+def _unpack_pack(tmp, files):
+    first = files[0]
+    if first.endswith(".zip"):
+        return _unpack_zip(os.path.join(tmp, first))
+    if ".7z." in first:
+        return _unpack_7z(tmp, first)
+    raise RuntimeError("unknown pack format: %s" % first)
+
+
+async def _fetch_pack_file(sess, name):
+    url = IMG_RELEASE_BASE + urllib.parse.quote(name)
+    dest = os.path.join(IMG_DL_TMP, name)
+    part = dest + ".part"
+    timeout = aiohttp.ClientTimeout(total=None, sock_connect=30, sock_read=120)
+    async with sess.get(url, timeout=timeout) as r:
+        if r.status != 200:
+            raise RuntimeError("HTTP %s for %s (release not published yet?)"
+                               % (r.status, name))
+        total = int(r.headers.get("Content-Length") or 0)
+        _dl["file_total"] = total
+        _dl["file_bytes"] = 0
+        if total:
+            _dl["total_bytes"] = _dl.get("total_bytes", 0) + total
+        with open(part, "wb") as f:
+            async for chunk in r.content.iter_chunked(1 << 20):
+                f.write(chunk)
+                _dl["file_bytes"] += len(chunk)
+                _dl["bytes"] = _dl.get("bytes", 0) + len(chunk)
+        got = _dl["file_bytes"]
+        if total and got != total:
+            raise RuntimeError("size mismatch for %s: got %d expected %d"
+                               % (name, got, total))
+    os.replace(part, dest)
+    return got
+
+
+async def _imgpack_job(pack, files):
+    try:
+        shutil.rmtree(IMG_DL_TMP, ignore_errors=True)
+        os.makedirs(IMG_DL_TMP, exist_ok=True)
+        async with aiohttp.ClientSession() as sess:
+            for i, name in enumerate(files):
+                _dl["file"] = name
+                _dl["files_done"] = i
+                await _fetch_pack_file(sess, name)
+        _dl["state"] = "extracting"
+        _dl["files_done"] = len(files)
+        count = await asyncio.to_thread(_unpack_pack, IMG_DL_TMP, files)
+        _dl.update(state="done", finished=time.time())
+        _log("imgpack install done: %s (%d files unpacked)" % (pack, count))
+    except Exception as e:
+        _dl.update(state="error", error=str(e), finished=time.time())
+        _log("imgpack install failed: %s: %r" % (pack, e))
+    finally:
+        shutil.rmtree(IMG_DL_TMP, ignore_errors=True)
+
+
+@PromptServer.instance.routes.post("/dbtags/imgpack/download")
+async def start_imgpack_download(request):
+    global _dl_task
+    try:
+        data = await request.json()
+    except Exception:
+        data = None
+    pack = data.get("pack") if isinstance(data, dict) else None
+    files = _pack_files(pack)
+    if not files:
+        return web.json_response({"ok": False, "error": "unknown pack"},
+                                 status=400, headers=_NO_STORE)
+    if _dl.get("state") in ("downloading", "extracting"):
+        return web.json_response({"ok": False, "error": "busy",
+                                  "pack": _dl.get("pack")},
+                                 status=409, headers=_NO_STORE)
+    size = "large" if pack.endswith("_large") else "small"
+    try:
+        free = shutil.disk_usage(BASE).free
+    except OSError:
+        free = 0
+    if free and free < IMG_DISK_NEED[size]:
+        return web.json_response(
+            {"ok": False, "error": "not enough disk space (need ~%dMB free)"
+                                   % (IMG_DISK_NEED[size] // (1024 ** 2))},
+            status=507, headers=_NO_STORE)
+    _dl.update(state="downloading", pack=pack, file=None, files_done=0,
+               files_total=len(files), bytes=0, total_bytes=0,
+               file_bytes=0, file_total=0, error=None,
+               started=time.time(), finished=None)
+    _dl_task = asyncio.create_task(_imgpack_job(pack, files))
+    return web.json_response({"ok": True, "pack": pack, "files": files},
+                             headers=_NO_STORE)
+
+
+@PromptServer.instance.routes.get("/dbtags/imgpack/download")
+async def imgpack_download_status(request):
+    out = dict(_dl)
+    if out.get("started") and not out.get("finished"):
+        out["elapsed"] = round(time.time() - out["started"], 1)
+    return web.json_response(out, headers=_NO_STORE)
 
 
 def get_ext_dir(subpath=None):

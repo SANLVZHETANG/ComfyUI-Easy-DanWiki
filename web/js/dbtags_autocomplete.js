@@ -10,7 +10,7 @@ import { $el } from "../../../scripts/ui.js";
 // stylesheet: load dbtags_autocomplete.css (same dir as this file)
 /* versioning follows semver: MAJOR = incompatible changes,
 MINOR = new features, PATCH = fixes (current scheme set at v0.1.1) */
-const VERSION = "v0.5.1";  // display only (status line); tag git with this label
+const VERSION = "v0.5.2";  // display only (status line); tag git with this label
 /* Split cache keys: DATA_V rides the category index JSONs + image URLs,
 ASSET_V rides the two stylesheet links. Bump DATA_V only when the data/image
 store actually changes (rebuild -> users re-fetch ~25MB by design); bump
@@ -5320,10 +5320,12 @@ class Styler {
 		}
 	}
 
-	/* ---- v0.5 image-pack manager (guide-style): per-category stats from the
+	/* ---- v0.5 image-pack manager: per-category stats from the
 	   loaded category data (independent of the enabled switch - disk state is
 	   objective), install status by stride-sampled disk probe through the
-	   server route, download buttons deep-link the release assets. -------- */
+	   server route. v0.5.2: the status chip starts a server-side download that
+	   unpacks straight into dataset/ (browser JS cannot write there); the old
+	   deep link stays as the fallback for servers without the route. ------ */
 	#imgpackCard() {
 		const g = this.#group("示例图包");
 		const hint = $el("div.dbtags-ac-styler-hint", { textContent: "正在统计各分类图包…" });
@@ -5378,7 +5380,7 @@ class Styler {
 			} catch (e) { void 0; }
 		}
 		if (!g.isConnected) return; // settings closed while probing
-		hint.textContent = "解压到 dataset\\ 后重启 ComfyUI；✓ 已装 · × 未装";
+		hint.textContent = "点 × 由服务端自动下载并解压；✓ 已装 · × 未装 · ! 不完整";
 		for (const s of stats) {
 			const chips = [];
 			for (const [k, arr] of [["small", s.small], ["large", s.large]]) {
@@ -5402,15 +5404,13 @@ class Styler {
 				} else if (cls === "ok") {
 					chips.push($el("span.dbtags-ac-ip-chip.ok", { textContent: `${sizeName} ✓` }));
 				} else {
-					chips.push($el(`button.dbtags-ac-ip-chip.${cls}.dl`, {
+					const btn = $el(`button.dbtags-ac-ip-chip.${cls}.dl`, {
 						textContent: `${sizeName} ${sym} ↓`,
-						title: k === "small"
-							? "点击下载 zip，解压到 dataset\\ 后重启 ComfyUI"
-							: "点击打开 Release 页，分卷全下齐后解压 .001",
-						onclick: () => window.open(k === "small"
-							? IMGPACK_DIRECT + `${s.c.key}_${k}_example-img.zip`
-							: IMGPACK_RELEASE, "_blank"),
-					}));
+						title: "点击由服务器自动下载并解压到 dataset/；大图分卷需要本机装有 7-Zip",
+					});
+					btn.addEventListener("click",
+						() => void this.#imgpackDownload(s.c.key, k, btn, hint, sizeName));
+					chips.push(btn);
 				}
 			}
 			if (!s.small.length && !s.large.length) {
@@ -5438,6 +5438,85 @@ class Styler {
 				},
 			}),
 		]));
+	}
+
+	/* v0.5.2 auto-install: POST starts the server job, then poll it and refresh
+	   the card when it finishes. The browser cannot write into dataset/, so the
+	   download + unzip happens server-side; the old deep link remains the
+	   fallback when the route is missing (older server). */
+	async #imgpackDownload(catKey, size, btn, hint, sizeName) {
+		if (btn.dataset.busy) return;
+		const pack = `${catKey}_${size}`;
+		const original = btn.textContent;
+		const fallback = () => window.open(size === "small"
+			? IMGPACK_DIRECT + `${catKey}_${size}_example-img.zip`
+			: IMGPACK_RELEASE, "_blank");
+		btn.dataset.busy = "1";
+		btn.textContent = `${sizeName} 连接…`;
+		try {
+			const r = await fetch("/dbtags/imgpack/download", {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ pack }),
+			});
+			if (r.status === 404 || r.status === 405) {
+				// server predates the installer: keep the guide-style behavior
+				delete btn.dataset.busy;
+				btn.textContent = original;
+				hint.textContent = "当前服务端不支持自动安装，已打开手动下载";
+				fallback();
+				return;
+			}
+			const j = await r.json().catch(() => ({}));
+			if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+		} catch (e) {
+			delete btn.dataset.busy;
+			btn.textContent = original;
+			hint.textContent = `下载失败：${e?.message || e}`;
+			return;
+		}
+		const timer = setInterval(async () => {
+			if (!btn.isConnected) { clearInterval(timer); return; } // panel closed
+			let st;
+			try {
+				const sr = await fetch("/dbtags/imgpack/download", { cache: "no-store" });
+				if (!sr.ok) throw new Error(`HTTP ${sr.status}`);
+				st = await sr.json();
+			} catch (e) {
+				return; // transient; keep polling
+			}
+			const stop = (msg) => {
+				clearInterval(timer);
+				delete btn.dataset.busy;
+				btn.textContent = original;
+				if (msg) hint.textContent = msg;
+			};
+			if (st.state === "idle") {
+				stop("安装中断（服务可能重启过），请重试");
+			} else if (st.pack && st.pack !== pack) {
+				stop("另一个图包正在安装，稍后再试");
+			} else if (st.state === "downloading") {
+				const pct = st.file_total
+					? Math.min(99, Math.floor((st.file_bytes / st.file_total) * 100))
+					: (st.total_bytes
+						? Math.min(99, Math.floor((st.bytes / st.total_bytes) * 100))
+						: null);
+				btn.textContent = pct == null ? `${sizeName} 下载…` : `${sizeName} ${pct}%`;
+			} else if (st.state === "extracting") {
+				btn.textContent = `${sizeName} 解压…`;
+			} else if (st.state === "done") {
+				clearInterval(timer);
+				delete btn.dataset.busy;
+				hint.textContent = "安装完成，正在重新检测…";
+				const g = hint.parentElement;
+				if (!g?.isConnected) return;
+				g.querySelectorAll(":scope > :not(.dbtags-ac-styler-hint)")
+					.forEach((x) => x.remove());
+				void this.#imgpackFill(g, hint);
+			} else if (st.state === "error") {
+				stop(`安装失败：${st.error || "未知错误"}`);
+			}
+		}, 700);
 	}
 
 	#buildPickers() {
