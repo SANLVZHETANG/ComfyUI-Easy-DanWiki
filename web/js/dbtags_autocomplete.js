@@ -1769,6 +1769,7 @@ class DBTagsAutoComplete {
 		p.img.onmouseenter = () => this.#imgHoverIn(tag, p.img);
 		p.img.onmouseleave = () => this.#imgHoverOut();
 		p.img.onclick = () => this.#openImageCard(tag, p.img);
+		p.img.dataset.largeUrl = url;
 		p.img.src = url;
 	}
 
@@ -1795,6 +1796,7 @@ class DBTagsAutoComplete {
 		if (p.imgph) p.imgph.style.display = "none";
 		const mode = Config.get("imgMode", "large");
 		const base = `/dbtags/image?tag=${encodeURIComponent(tag.name)}&v=${IMG_V}&size=`;
+		p.img.dataset.largeUrl = base + "large";
 		const setSrc = (size) => {
 			p.img.onload = () => {
 				p.img.style.display = "";
@@ -2194,7 +2196,8 @@ class DBTagsAutoComplete {
 
 	#openImageCard(tag, anchor) {
 		this.#closeImageCard();
-		const url = `/dbtags/image?tag=${encodeURIComponent(tag.name)}&v=${IMG_V}&size=large`;
+		const url = (anchor && anchor.dataset && anchor.dataset.largeUrl)
+			|| `/dbtags/image?tag=${encodeURIComponent(tag.name)}&v=${IMG_V}&size=large&r=${encodeURIComponent(Config.get("fetchRatings", "general"))}`;
 		const img = $el("img.dbtags-ac-imgcard-img", { src: url });
 		img.onerror = () => this.#closeImageCard();
 		const card = $el("div.dbtags-ac-imgcard", {}, [
@@ -3697,6 +3700,7 @@ class Hud {
 		this._imgShown = true;
 		this.imgph.style.display = "none";
 		const base = `/dbtags/image?tag=${encodeURIComponent(tag.name)}&v=${IMG_V}&size=`;
+		this.img.dataset.largeUrl = base + "large";
 		const small = Config.get("hudImgMode", Config.get("imgMode", "large")) === "small";
 		const order = small ? ["small", "large"] : ["large", "small"];
 		const my = ++this._imgSeq;
@@ -3809,6 +3813,7 @@ class Hud {
 		this.img.onmouseleave = () => this.#imgHoverOut();
 		this.img.onclick = () => this.#openImgCard();
 		this.img.classList.remove("dbtags-ac-hud-img--thumb");
+		this.img.dataset.largeUrl = url;
 		this.img.src = url;
 		this._imgShown = true;
 		this._imgCardTag = tag;
@@ -3911,7 +3916,8 @@ class Hud {
 		if (!tag) return;
 		this._hideImgHint();
 		this.#closeImgCard();
-		const url = `/dbtags/image?tag=${encodeURIComponent(tag.name)}&v=${IMG_V}&size=large`;
+		const url = (this.img.dataset && this.img.dataset.largeUrl)
+			|| `/dbtags/image?tag=${encodeURIComponent(tag.name)}&v=${IMG_V}&size=large&r=${encodeURIComponent(Config.get("fetchRatings", "general"))}`;
 		const big = $el("img.dbtags-ac-imgcard-img", { src: url });
 		big.onerror = () => this.#closeImgCard();
 		const card = $el("div.dbtags-ac-imgcard", {}, [
