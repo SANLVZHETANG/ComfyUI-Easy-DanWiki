@@ -10,14 +10,14 @@ import { $el } from "../../../scripts/ui.js";
 // stylesheet: load dbtags_autocomplete.css (same dir as this file)
 /* versioning follows semver: MAJOR = incompatible changes,
 MINOR = new features, PATCH = fixes (current scheme set at v0.1.1) */
-const VERSION = "v0.5.2";  // display only (status line); tag git with this label
+const VERSION = "v0.5.3";  // display only (status line); tag git with this label
 /* Split cache keys: DATA_V rides the category index JSONs + image URLs,
 ASSET_V rides the two stylesheet links. Bump DATA_V only when the data/image
 store actually changes (rebuild -> users re-fetch ~25MB by design); bump
 ASSET_V for any CSS/theming change (only ~66KB). Pure-js fixes need neither
 (ComfyUI serves this file itself with ETag/Last-Modified). */
 const DATA_V = "v0.4.7e";
-const ASSET_V = "a44";
+const ASSET_V = "a45";
 /* v0.5: image-POOL cache generation, decoupled from DATA_V (index).
    Every /dbtags/image URL carries &v=<IMG_V>; bump when the packs
    change (re-cuts, install-fixes, cache pollution) - pack refreshes
@@ -1550,8 +1550,10 @@ class DBTagsAutoComplete {
 		p.summary = $el("div.dbtags-ac-panel-summary");
 		p.links = $el("div.dbtags-ac-panel-links");
 		p.img = $el("img.dbtags-ac-panel-img");
+		p.imgph = $el("div.dbtags-ac-imgph");
+		p.imgph.style.display = "none";
 		p.gm = $el("div.dbtags-ac-panel-gm");
-		p.el.append(p.head, p.gm, p.summary, p.links, p.img);
+		p.el.append(p.head, p.gm, p.summary, p.links, p.img, p.imgph);
 		return p;
 	}
 
@@ -1582,6 +1584,7 @@ class DBTagsAutoComplete {
 			p.img.onmouseleave = null;
 			p.img.src = "";
 			p.img.style.display = "none";
+			if (p.imgph) p.imgph.style.display = "none";
 		}
 	}
 
@@ -1705,28 +1708,123 @@ class DBTagsAutoComplete {
 		});
 	}
 
+	#armFetch(p, tag) {
+		if (!p.imgph) return;
+		if (Config.get("fetchImg", "false") !== "true") {
+			p.imgph.style.display = "none";
+			return;
+		}
+		const trigger = Config.get("fetchTrigger", "auto");
+		p.imgph.style.display = "";
+		if (trigger === "click") {
+			p.imgph.textContent = "点击获取预览图";
+			p.imgph.style.cursor = "pointer";
+			p.imgph.onclick = () => void this.#fetchPreview(p, tag);
+		} else {
+			p.imgph.textContent = "正在联网获取预览图…";
+			p.imgph.style.cursor = "default";
+			p.imgph.onclick = null;
+			void this.#fetchPreview(p, tag);
+		}
+	}
+
 	#loadImage(p, tag) {
 		if (p.tag !== tag) return; // panel moved on meanwhile
-		if (!this.showImage || !tag.images.length) {
+		const hideImg = () => {
 			p.img.onload = p.img.onerror = null;
 			p.img.onmouseenter = null;
 			p.img.onmouseleave = null;
 			p.img.onclick = null;
 			p.img.src = "";
 			p.img.style.display = "none";
+		};
+		if (!this.showImage) {
+			hideImg();
+			if (p.imgph) p.imgph.style.display = "none";
 			return;
 		}
+		if (!tag.images || !tag.images.length) {
+			hideImg();
+			this.#armFetch(p, tag);
+			return;
+		}
+		if (p.imgph) p.imgph.style.display = "none";
 		const mode = Config.get("imgMode", "large");
 		const base = `/dbtags/image?tag=${encodeURIComponent(tag.name)}&v=${IMG_V}&size=`;
 		const setSrc = (size) => {
-			p.img.onload = () => { p.img.style.display = ""; };
-			p.img.onerror = () => { p.img.style.display = "none"; };
+			p.img.onload = () => {
+				p.img.style.display = "";
+				if (p.imgph) p.imgph.style.display = "none";
+			};
+			p.img.onerror = () => {
+				p.img.style.display = "none";
+				this.#armFetch(p, tag); // manifest said image exists but file is gone
+			};
 			p.img.src = base + size;
 		};
 		p.img.onmouseenter = () => this.#imgHoverIn(tag, p.img);
 		p.img.onmouseleave = () => this.#imgHoverOut();
 		p.img.onclick = () => this.#openImageCard(tag, p.img);
 		setSrc(mode === "small" ? "small" : "large");
+	}
+
+	async #fetchPreview(p, tag) {
+		if (p.tag !== tag || !this.showImage || !p.el.isConnected) return;
+		if (p._fetching) return;
+		p._fetching = true;
+		p.imgph.style.display = "";
+		p.imgph.textContent = "正在联网获取预览图…";
+		const ratings = Config.get("fetchRatings", "general") || "general";
+		const show = (url) => {
+			if (p.tag !== tag) return;
+			p._fetching = false;
+			p.imgph.style.display = "none";
+			p.imgph.onclick = null;
+			p.img.onload = () => { p.img.style.display = ""; };
+			p.img.onerror = () => {
+				p.img.style.display = "none";
+				p.imgph.textContent = "图片加载失败";
+				p.imgph.style.display = "";
+			};
+			p.img.onmouseenter = () => this.#imgHoverIn(tag, p.img);
+			p.img.onmouseleave = () => this.#imgHoverOut();
+			p.img.onclick = () => this.#openImageCard(tag, p.img);
+			p.img.src = url;
+		};
+		const miss = (reason) => {
+			p._fetching = false;
+			p.imgph.textContent = reason === "noresults" ? "没有找到可用预览图"
+				: reason === "filtered" ? "候选图都不合适，可换个 rating 再试"
+				: "联网获取失败";
+		};
+		try {
+			const r = await fetch("/dbtags/fetch", {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ tag: tag.name, ratings, cat: tag.cat }),
+			});
+			const j = await r.json().catch(() => ({}));
+			if (j.state === "hit" && j.url) return show(j.url);
+			if (j.state === "miss") return miss(j.reason);
+			if (!r.ok && j.state !== "queued") return miss("network");
+		} catch (e) {
+			return miss("network");
+		}
+		const q = `tag=${encodeURIComponent(tag.name)}&ratings=${encodeURIComponent(ratings)}`;
+		for (let i = 0; i < 40; i++) {
+			await new Promise((res) => setTimeout(res, 600));
+			if (p.tag !== tag || !p.el.isConnected) {
+				p._fetching = false;
+				return;
+			}
+			try {
+				const sr = await fetch("/dbtags/fetch?" + q, { cache: "no-store" });
+				const st = await sr.json().catch(() => ({}));
+				if (st.state === "hit" && st.url) return show(st.url);
+				if (st.state === "miss") return miss(st.reason);
+			} catch (e) { /* transient */ }
+		}
+		miss("timeout");
 	}
 
 	#token() {
@@ -2612,6 +2710,9 @@ const SETTING_DEFS = {
 	showImage: "true",
 	showLinks: "true",
 	panelImg: "true",
+	fetchImg: "false",       // v0.5.3: detail-page missing image -> fetch one Danbooru preview
+	fetchTrigger: "auto",    // auto = immediately on detail page, click = wait for the placeholder click
+	fetchRatings: "general", // CSV of general,sensitive,questionable,explicit; user choice
 	blur: "false",
 	bracketNav: "true",
 	hudMode: "true",
@@ -4857,6 +4958,7 @@ class Styler {
 			this.#boolRow("括号键导航", "bracketNav", "true"),
 		);
 		syncCarrier();
+		this.#fetchCard();
 		this.#imgpackCard();
 		const gDanger = this.#group("重置");
 		gDanger.append($el("button.dbtags-ac-styler-reset", {
@@ -5318,6 +5420,87 @@ class Styler {
 			};
 			this.gCat.append($el("div.dbtags-ac-styler-row", {}, [lab, cb]));
 		}
+	}
+
+	/* v0.5.3: detail-page missing-image fetch. The trigger choice lives here:
+	   auto = request as soon as the detail panel has no image; click = show a
+	   placeholder and wait for the user to click it. */
+	#fetchCard() {
+		const g = this.#group("预览图补全");
+		g.append($el("div.dbtags-ac-styler-hint", {
+			textContent: "详细页没有图时，从 Danbooru 取一张代表图并缓存在本地。",
+		}));
+		g.append(this.#boolRow("启用联网补图", "fetchImg", "false",
+			"关闭时完全不出网；开启后按下面的触发方式获取"));
+		g.append(this.#comboRow("触发方式", "fetchTrigger", [
+			["auto", "立即获取"],
+			["click", "点击占位后获取"],
+		], "auto"));
+		const cur = new Set((Config.get("fetchRatings", "general") || "general")
+			.split(",").map((x) => x.trim()).filter(Boolean));
+		const rr = $el("div.dbtags-ac-styler-row", {}, [
+			this.#lab("内容分级", "fetchRatings",
+				"general 默认；sensitive/questionable/explicit 由你决定。勾选后可能显示敏感/成人内容。"),
+		]);
+		const cbs = [];
+		for (const [v, label] of [
+			["general", "全年龄"],
+			["sensitive", "敏感"],
+			["questionable", "存疑"],
+			["explicit", "成人"],
+		]) {
+			const cb = $el("input", { type: "checkbox" });
+			cb.checked = cur.has(v);
+			cb.onchange = () => {
+				let vals = cbs.filter((x) => x.cb.checked).map((x) => x.v);
+				if (!vals.length) {
+					cbs[0].cb.checked = true;
+					vals = ["general"];
+				}
+				this.#set("fetchRatings", vals.join(","));
+			};
+			cbs.push({ v, cb });
+			rr.append($el("label", { style: { display: "flex", gap: "3px",
+				alignItems: "center", fontSize: "12px" } }, [cb, label]));
+		}
+		g.append(rr);
+		const stats = $el("span.dbtags-ac-ip-stats", { textContent: "缓存读取中…" });
+		const refresh = async () => {
+			try {
+				const r = await fetch("/dbtags/status", { cache: "no-store" });
+				if (!r.ok) throw new Error("status");
+				const j = await r.json();
+				const c = j.img_cache || {};
+				const bytes = c.bytes || 0;
+				stats.textContent = `已缓存 ${c.entries || 0} 张 · `
+					+ (bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)}MB`
+						: `${Math.round(bytes / 1024)}KB`);
+			} catch (e) {
+				stats.textContent = "缓存不可用";
+			}
+		};
+		const clear = $el("button.dbtags-ac-ip-chip.dl", {
+			textContent: "清空缓存",
+			title: "删除全部联网补图缓存（不影响图包）",
+		});
+		clear.style.marginLeft = "auto";
+		clear.onclick = async () => {
+			if (!confirm("清空全部联网补图缓存？图包不受影响。")) return;
+			clear.disabled = true;
+			try {
+				const r = await fetch("/dbtags/imgcache/clear", {
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					body: "{}",
+				});
+				if (!r.ok) throw new Error("clear");
+			} catch (e) { void 0; }
+			clear.disabled = false;
+			stats.textContent = "已清空";
+			setTimeout(refresh, 500);
+		};
+		g.append($el("div.dbtags-ac-styler-row", {}, [stats, clear]));
+		void refresh();
 	}
 
 	/* ---- v0.5 image-pack manager: per-category stats from the

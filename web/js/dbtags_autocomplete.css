@@ -523,6 +523,22 @@ html.dbtags-noblur .dbtags-ac-preview {
 	cursor: zoom-in;
 }
 
+/* v0.5.3: detail-page placeholder while a missing image is fetched (auto)
+   or waiting for the user's click (click mode) */
+.dbtags-ac-imgph {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	margin: 6px 4px 0;
+	padding: 18px 10px;
+	border: 1px dashed var(--dbtags-ac-border);
+	border-radius: 4px;
+	color: var(--dbtags-ac-sub);
+	font-size: 12px;
+	text-align: center;
+	flex: 0 0 auto;
+}
+
 /* ---- image-priority layout (setting panelImg): old fixed quotas, whole panel scrolls ---- */
 .dbtags-ac-imgprior .dbtags-ac-panel {
 	overflow-y: auto;

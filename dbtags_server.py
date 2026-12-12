@@ -28,6 +28,8 @@ Optional debug log (only when $DBTAGS_DEBUG is set) writes to debug.log.
 import asyncio
 import hashlib
 import json
+import math
+import mimetypes
 import os
 import re
 import shutil
@@ -160,6 +162,7 @@ async def get_status(request):
         "manifest_entries": len(manifest),
         "fonts": _list_fonts(),
         "dataset_dir": BASE,
+        "img_cache": _cache_stats(),
     })
 
 
@@ -176,50 +179,65 @@ async def get_image(request):
     if not tag:
         return web.Response(status=400, text="missing tag",
                             headers=_NO_STORE)
+    size = request.query.get("size", "small")
+    ratings = _norm_ratings(request.query.get("r", ""))
     manifest = _load_manifest()
-    entry = manifest.get(tag)
+    entry = manifest.get(tag) if isinstance(manifest.get(tag), dict) else None
+    cache = _cache_get(tag, ratings)
     path = None
     downgraded = False
-    if isinstance(entry, dict):
+    served_cache = False
+
+    # 1) exact pack file
+    if entry:
         small = entry.get("small")
         large = entry.get("large")
-        # small wins by default (thumbnails are lighter); large passed via
-        # size=large when needed.
-        size = request.query.get("size", "small")
-        path = large if size == "large" else small
-        if not path:
-            path = small or large
-            downgraded = path != (large if size == "large" else small)
-        # graceful downgrade/upgrade: when the requested pack is absent but
-        # the other exists, serve the other (no image pack should ever look
-        # like a broken slot; both packs are optional downloads). A downgraded
-        # answer must NEVER be long-cached: the requested pack can appear
-        # later, and the URL (&v=DATA_V) does not change - a 24h-cached
-        # downgraded image would keep hiding the real large/small image for
-        # a full day (v0.5.0 user hit: large mode kept showing smalls).
-        if path and not os.path.isfile(os.path.join(BASE, path)):
+        wanted = large if size == "large" else small
+        if wanted and os.path.isfile(os.path.join(BASE, wanted)):
+            path = wanted
+        else:
             other = small if size == "large" else large
             if other and os.path.isfile(os.path.join(BASE, other)):
                 path = other
                 downgraded = True
+
+    # 2) exact cache file (manifest may have a path but the file is absent -
+    # this is exactly the 1,302/1,280 case on this machine)
+    if not path and cache:
+        wanted = cache.get("large") if size == "large" else cache.get("small")
+        if wanted and os.path.isfile(_cache_abs(wanted) or ""):
+            path = wanted
+            served_cache = True
+        else:
+            other = cache.get("small") if size == "large" else cache.get("large")
+            if other and os.path.isfile(_cache_abs(other) or ""):
+                path = other
+                served_cache = True
+                downgraded = True
+
     if not path:
-        _log("image 404: tag=%s" % tag)
+        _log("image 404: tag=%s size=%s r=%s" % (tag, size, ratings))
         return web.Response(status=404, text="no image for tag",
                             headers=_NO_STORE)
     full = os.path.abspath(os.path.join(BASE, path))
-    if not full.startswith(os.path.abspath(BASE) + os.sep):
+    base_abs = os.path.abspath(BASE)
+    if not full.startswith(base_abs + os.sep):
         _log("path escape blocked: tag=%s path=%s" % (tag, path))
         return web.Response(status=403, text="blocked")
     if not os.path.isfile(full):
         _log("image 404: tag=%s file missing=%s" % (tag, path))
         return web.Response(status=404, text="file missing",
                             headers=_NO_STORE)
-    _log("image 200: tag=%s size=%s %s%s" % (tag, size, path,
-                                             " [downgraded]" if downgraded else ""))
+    _log("image 200: tag=%s size=%s %s%s%s" % (
+        tag, size, path, " [cache]" if served_cache else "",
+        " [downgraded]" if downgraded else ""))
     resp = web.FileResponse(full)
-    # URL already carries &v=<code version>; FileResponse adds Last-Modified
-    # + ETag, so changed files revalidate automatically once the window lapses.
-    # Downgraded (pack-missing) answers are no-store - see the comment above.
+    ext = os.path.splitext(path)[1].lower()
+    mime = {".webp": "image/webp", ".jpg": "image/jpeg",
+            ".jpeg": "image/jpeg", ".png": "image/png",
+            ".gif": "image/gif"}.get(ext) or mimetypes.guess_type(full)[0]
+    if mime:
+        resp.headers["Content-Type"] = mime
     resp.headers["Cache-Control"] = (
         _NO_STORE if downgraded else _CACHE_IMAGE)["Cache-Control"]
     return resp
@@ -813,6 +831,482 @@ async def test_imgpack_proxy(request):
         return web.json_response({
             "ok": False, "error": str(e), "ms": ms, "proxy": proxy,
         }, status=502, headers=_NO_STORE)
+
+
+# ---- v0.5.3 missing-image fetch --------------------------------------------
+# The pack is optional; for tags with no image at all this fetches ONE
+# representative Danbooru post (720 WebP + derived 180 JPEG) and caches it
+# locally. No cache cap / LRU: the user clears it explicitly.
+IMG_CACHE_DIR = os.path.join(BASE, "img_cache")
+IMG_CACHE_FILE = os.path.join(IMG_CACHE_DIR, "cache.json")
+IMG_FETCH_UA = "danwiki-tag-image-fetcher/1.0"   # must not contain "ComfyUI"
+IMG_FETCH_V = "v0.5.3"
+IMG_RATINGS = ("general", "sensitive", "questionable", "explicit")
+IMG_RATING_ALIASES = {"g": "general", "s": "sensitive",
+                      "q": "questionable", "e": "explicit"}
+IMG_FETCH_MULTI = {"2girls", "2boys", "3girls", "3boys", "4girls", "4boys",
+                   "5girls", "5boys", "6+girls", "6+boys", "multiple_girls",
+                   "multiple_boys", "group", "crowd", "duo"}
+IMG_FETCH_ONLY = ("id,score,fav_count,rating,image_width,image_height,"
+                  "file_ext,file_size,is_banned,is_deleted,is_flagged,"
+                  "is_pending,has_children,md5,media_asset,"
+                  "tag_count_character,tag_string_general")
+IMG_NEG_TTL = {"noresults": 14 * 86400, "filtered": 7 * 86400,
+               "network": 6 * 3600, "forbidden": 6 * 3600}
+
+mimetypes.add_type("image/webp", ".webp")
+
+_img_cache = None
+_fetch_jobs = {}
+_fetch_sem = None
+
+
+class _FetchMiss(Exception):
+    def __init__(self, reason, detail=""):
+        super().__init__(detail or reason)
+        self.reason = reason
+        self.detail = detail
+
+
+def _norm_ratings(raw):
+    if isinstance(raw, (list, tuple)):
+        parts = [str(x) for x in raw]
+    else:
+        parts = str(raw or "").replace(" ", "").split(",")
+    out = []
+    for p in parts:
+        p = IMG_RATING_ALIASES.get(p.lower(), p.lower())
+        if p in IMG_RATINGS and p not in out:
+            out.append(p)
+    if not out:
+        out = ["general"]
+    return ",".join(r for r in IMG_RATINGS if r in out)
+
+
+def _valid_fetch_tag(tag):
+    return (isinstance(tag, str) and 0 < len(tag) <= 120
+            and not re.search(r"[/\\?#&%=@]", tag)
+            and "://" not in tag and tag.strip() == tag)
+
+
+def _cache_key(tag, ratings):
+    return "%s|%s" % (tag, ratings)
+
+
+def _cache_load():
+    global _img_cache
+    if _img_cache is not None:
+        return _img_cache
+    d = {"schema": 1, "entries": {}, "misses": {}}
+    try:
+        if os.path.isfile(IMG_CACHE_FILE):
+            with open(IMG_CACHE_FILE, "r", encoding="utf-8") as f:
+                got = json.load(f)
+            if isinstance(got, dict):
+                d["entries"] = got.get("entries") or {}
+                d["misses"] = got.get("misses") or {}
+    except Exception as e:
+        _log("img cache load failed: %r" % e)
+    _img_cache = d
+    return d
+
+
+def _cache_save():
+    d = _cache_load()
+    try:
+        os.makedirs(IMG_CACHE_DIR, exist_ok=True)
+        tmp = IMG_CACHE_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(d, f, ensure_ascii=False)
+        os.replace(tmp, IMG_CACHE_FILE)
+    except OSError as e:
+        _log("img cache save failed: %r" % e)
+
+
+def _cache_abs(rel):
+    if not rel:
+        return None
+    full = os.path.abspath(os.path.join(BASE, *str(rel).split("/")))
+    base = os.path.abspath(BASE)
+    return full if full.startswith(base + os.sep) else None
+
+
+def _cache_get(tag, ratings):
+    d = _cache_load()
+    e = d["entries"].get(_cache_key(tag, ratings))
+    if not isinstance(e, dict):
+        return None
+    for k in ("large", "small"):
+        p = _cache_abs(e.get(k))
+        if p and os.path.isfile(p):
+            return e
+    return None
+
+
+def _neg_get(tag, ratings):
+    d = _cache_load()
+    m = d["misses"].get(_cache_key(tag, ratings))
+    if isinstance(m, dict) and float(m.get("until") or 0) > time.time():
+        return m
+    return None
+
+
+def _neg_put(tag, ratings, reason):
+    d = _cache_load()
+    key = _cache_key(tag, ratings)
+    d["misses"][key] = {"reason": reason, "until":
+                        time.time() + IMG_NEG_TTL.get(reason, 6 * 3600)}
+    _cache_save()
+
+
+def _cache_put(tag, ratings, entry):
+    d = _cache_load()
+    key = _cache_key(tag, ratings)
+    entry["used_at"] = time.time()
+    d["entries"][key] = entry
+    d["misses"].pop(key, None)
+    _cache_save()
+
+
+def _cache_stats():
+    d = _cache_load()
+    n = len(d["entries"])
+    total = sum(int(e.get("bytes") or 0) for e in d["entries"].values()
+                if isinstance(e, dict))
+    return {"entries": n, "bytes": total, "misses": len(d["misses"]),
+            "dir": "img_cache"}
+
+
+def _cache_clear(tag=None):
+    d = _cache_load()
+    keys = [k for k in d["entries"] if not tag or k.startswith(tag + "|")]
+    for k in keys:
+        e = d["entries"].pop(k)
+        for fld in ("large", "small"):
+            p = _cache_abs((e or {}).get(fld))
+            if p and os.path.isfile(p):
+                try:
+                    os.remove(p)
+                except OSError:
+                    pass
+    for k in [k for k in d["misses"] if not tag or k.startswith(tag + "|")]:
+        d["misses"].pop(k, None)
+    _cache_save()
+    return _cache_stats()
+
+
+def _fetch_tags(p):
+    return set((p.get("tag_string_general") or "").split())
+
+
+def _fetch_char_count(p):
+    try:
+        return int(p.get("tag_count_character") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _fetch_score(p, cat):
+    w, h = p.get("image_width") or 0, p.get("image_height") or 0
+    if not w or not h:
+        return -99
+    a = w / h
+    s = (0.6 * math.log1p(p.get("score") or 0)
+         + 0.4 * math.log1p(p.get("fav_count") or 0)
+         + 0.30 * min(min(w, h) / 720.0, 1.0)
+         - 1.20 * min(abs(math.log(a)), 1.0)
+         + (0.05 if p.get("file_ext") == "png" else 0)
+         - (0.15 if p.get("has_children") else 0))
+    if cat == 4:
+        t = _fetch_tags(p)
+        if "solo" in t:
+            s += 0.8
+        if "1girl" in t or "1boy" in t:
+            s += 0.4
+        cc = _fetch_char_count(p)
+        if cc == 1:
+            s += 0.5
+        elif cc > 1:
+            s -= 0.4 * min(cc - 1, 4)
+        if IMG_FETCH_MULTI & t:
+            s -= 1.5
+    return round(s, 3)
+
+
+def _fetch_variant(p):
+    for typ in ("720x720", "360x360", "180x180"):
+        for v in (((p.get("media_asset") or {}).get("variants") or [])):
+            if v.get("type") == typ and v.get("url"):
+                return typ, v["url"]
+    return None, None
+
+
+def _fetch_usable(p):
+    w, h = p.get("image_width") or 0, p.get("image_height") or 0
+    if p.get("is_banned") or p.get("is_deleted") or p.get("is_flagged") \
+            or p.get("is_pending"):
+        return False
+    if p.get("file_ext") not in ("jpg", "jpeg", "png", "webp"):
+        return False
+    if min(w, h) < 400 or not (0.35 <= w / h <= 3.0):
+        return False
+    if not _fetch_variant(p)[1]:
+        return False
+    if (p.get("file_size") or 0) > 20 * 1024 * 1024:
+        return False
+    return True
+
+
+def _rank_fetch_posts(posts, cat):
+    cands = [p for p in posts if _fetch_usable(p)]
+    for p in cands:
+        p["_fetch_score"] = _fetch_score(p, cat)
+    cands.sort(key=lambda p: -p["_fetch_score"])
+    if cat != 4:
+        return (cands[0] if cands else None), cands
+    cands = [p for p in cands if not (IMG_FETCH_MULTI & _fetch_tags(p))]
+    tiers = [
+        [p for p in cands if _fetch_char_count(p) == 1
+         and "solo" in _fetch_tags(p)
+         and ("1girl" in _fetch_tags(p) or "1boy" in _fetch_tags(p))],
+        [p for p in cands if _fetch_char_count(p) == 1
+         and ("1girl" in _fetch_tags(p) or "1boy" in _fetch_tags(p))],
+        [p for p in cands if _fetch_char_count(p) == 1],
+        [p for p in cands if "solo" in _fetch_tags(p)
+         and ("1girl" in _fetch_tags(p) or "1boy" in _fetch_tags(p))],
+        [p for p in cands if "solo" in _fetch_tags(p)],
+    ]
+    for tier in tiers:
+        if tier:
+            return tier[0], cands
+    return None, cands
+
+
+async def _fetch_danbooru(tag, ratings, cat, proxy):
+    q = tag + " rating:" + ratings + " order:score"
+    api = ("https://danbooru.donmai.us/posts.json?"
+           + urllib.parse.urlencode({"tags": q, "limit": "50",
+                                     "only": IMG_FETCH_ONLY}))
+    timeout = aiohttp.ClientTimeout(total=25, sock_connect=8, sock_read=15)
+    async with aiohttp.ClientSession() as sess:
+        async with sess.get(api, proxy=proxy, timeout=timeout,
+                            headers={"User-Agent": IMG_FETCH_UA}) as r:
+            if r.status == 403:
+                raise _FetchMiss("forbidden", "HTTP 403 from Danbooru")
+            if r.status == 429:
+                raise _FetchMiss("network", "HTTP 429 rate limited")
+            if r.status != 200:
+                raise _FetchMiss("network", "HTTP %s from Danbooru" % r.status)
+            posts = await r.json()
+    if not isinstance(posts, list):
+        posts = []
+    chosen, cands = _rank_fetch_posts(posts, cat)
+    if not chosen:
+        raise _FetchMiss("noresults" if not posts else "filtered",
+                         "%d posts, %d usable" % (len(posts), len(cands)))
+
+    p = chosen
+    typ, url = _fetch_variant(p)
+    u = urllib.parse.urlparse(url)
+    if u.scheme != "https" or u.hostname not in ("cdn.donmai.us",
+                                                 "danbooru.donmai.us"):
+        raise _FetchMiss("filtered", "untrusted image host: %s" % u.hostname)
+    md5 = p.get("md5") or hashlib.md5(url.encode()).hexdigest()
+    sub = os.path.join(IMG_CACHE_DIR, md5[:2], md5[2:4])
+    os.makedirs(sub, exist_ok=True)
+    ext = "webp" if ".webp" in url else ("png" if p.get("file_ext") == "png"
+                                         else "jpg")
+    large_path = os.path.join(sub, md5 + "." + ext)
+    small_path = os.path.join(sub, md5 + "_s.jpg")
+    if not os.path.isfile(large_path):
+        timeout = aiohttp.ClientTimeout(total=25, sock_connect=8, sock_read=15)
+        async with aiohttp.ClientSession() as sess:
+            async with sess.get(url, proxy=proxy, timeout=timeout,
+                                headers={"User-Agent": IMG_FETCH_UA}) as r:
+                if r.status != 200:
+                    raise _FetchMiss("network", "image HTTP %s" % r.status)
+                clen = int(r.headers.get("Content-Length") or 0)
+                if clen > 800 * 1024:
+                    raise _FetchMiss("filtered", "image over 800KB")
+                buf = bytearray()
+                async for chunk in r.content.iter_chunked(1 << 16):
+                    buf.extend(chunk)
+                    if len(buf) > 800 * 1024:
+                        raise _FetchMiss("filtered", "image over 800KB")
+        if len(buf) > 800 * 1024:
+            raise _FetchMiss("filtered", "image over 800KB")
+        tmp = large_path + ".part"
+        with open(tmp, "wb") as f:
+            f.write(buf)
+        os.replace(tmp, large_path)
+    try:
+        from PIL import Image
+        im = Image.open(large_path).convert("RGB")
+        im.thumbnail((180, 180), Image.LANCZOS)
+        im.save(small_path, "JPEG", quality=82)
+    except Exception:
+        small_path = ""
+    rel_large = os.path.relpath(large_path, BASE).replace("\\", "/")
+    rel_small = (os.path.relpath(small_path, BASE).replace("\\", "/")
+                 if small_path else "")
+    entry = {
+        "tag": tag, "ratings": ratings, "cat": cat,
+        "post_id": p.get("id"), "md5": md5, "rating": p.get("rating"),
+        "score": p.get("score"), "fav": p.get("fav_count"),
+        "wh": [p.get("image_width"), p.get("image_height")],
+        "large": rel_large, "small": rel_small,
+        "bytes": os.path.getsize(large_path)
+                 + (os.path.getsize(small_path) if small_path else 0),
+        "fetched_at": time.time(),
+    }
+    _cache_put(tag, ratings, entry)
+    return entry
+
+
+async def _fetch_worker(key, tag, ratings, cat):
+    global _fetch_sem
+    if _fetch_sem is None:
+        _fetch_sem = asyncio.Semaphore(2)
+    job = _fetch_jobs.setdefault(key, {})
+    proxy = _resolve_fetch_proxy()
+    try:
+        async with _fetch_sem:
+            job.update(state="running", tag=tag, ratings=ratings)
+            entry = await _fetch_danbooru(tag, ratings, cat, proxy)
+        job.update(state="done", entry=entry, finished=time.time())
+        _log("img fetch done: %s [%s] post=%s" %
+             (tag, ratings, entry.get("post_id")))
+    except _FetchMiss as e:
+        _neg_put(tag, ratings, e.reason)
+        job.update(state="miss", reason=e.reason, detail=e.detail,
+                   finished=time.time())
+        _log("img fetch miss: %s [%s] %s %s" %
+             (tag, ratings, e.reason, e.detail))
+    except Exception as e:
+        _neg_put(tag, ratings, "network")
+        job.update(state="miss", reason="network", detail=str(e),
+                   finished=time.time())
+        _log("img fetch error: %s [%s] %r" % (tag, ratings, e))
+
+
+def _fetch_url(tag, ratings):
+    return ("/dbtags/image?tag=%s&size=large&v=%s&r=%s"
+            % (urllib.parse.quote(tag), IMG_FETCH_V,
+               urllib.parse.quote(ratings)))
+
+
+@PromptServer.instance.routes.post("/dbtags/fetch")
+async def start_img_fetch(request):
+    try:
+        data = await request.json()
+    except Exception:
+        data = None
+    tag = data.get("tag") if isinstance(data, dict) else None
+    if not _valid_fetch_tag(tag):
+        return web.json_response({"ok": False, "error": "bad tag"},
+                                 status=400, headers=_NO_STORE)
+    ratings = _norm_ratings(data.get("ratings") if isinstance(data, dict)
+                            else "")
+    cat = data.get("cat") if isinstance(data, dict) else None
+    try:
+        cat = int(cat)
+    except (TypeError, ValueError):
+        cat = 0
+    cat = cat if cat in (0, 4, 5, 6) else 0
+    key = _cache_key(tag, ratings)
+    cached = _cache_get(tag, ratings)
+    if cached:
+        return web.json_response({"state": "hit", "tag": tag,
+                                  "ratings": ratings,
+                                  "url": _fetch_url(tag, ratings)},
+                                 headers=_NO_STORE)
+    neg = _neg_get(tag, ratings)
+    if neg:
+        return web.json_response({"state": "miss", "tag": tag,
+                                  "ratings": ratings,
+                                  "reason": neg.get("reason")},
+                                 headers=_NO_STORE)
+    job = _fetch_jobs.get(key)
+    if job and job.get("state") in ("queued", "running"):
+        return web.json_response({"state": "queued", "tag": tag,
+                                  "ratings": ratings}, headers=_NO_STORE)
+    if sum(1 for j in _fetch_jobs.values()
+           if j.get("state") in ("queued", "running")) >= 64:
+        return web.json_response({"state": "busy"}, status=503,
+                                 headers=_NO_STORE)
+    _fetch_jobs[key] = {"state": "queued", "tag": tag, "ratings": ratings,
+                        "started": time.time()}
+    asyncio.create_task(_fetch_worker(key, tag, ratings, cat))
+    return web.json_response({"state": "queued", "tag": tag,
+                              "ratings": ratings}, headers=_NO_STORE)
+
+
+@PromptServer.instance.routes.get("/dbtags/fetch")
+async def get_img_fetch(request):
+    tag = request.query.get("tag", "")
+    if not _valid_fetch_tag(tag):
+        return web.json_response({"state": "error", "error": "bad tag"},
+                                 status=400, headers=_NO_STORE)
+    ratings = _norm_ratings(request.query.get("ratings", ""))
+    cached = _cache_get(tag, ratings)
+    if cached:
+        return web.json_response({"state": "hit", "tag": tag,
+                                  "ratings": ratings,
+                                  "url": _fetch_url(tag, ratings),
+                                  "entry": cached}, headers=_NO_STORE)
+    neg = _neg_get(tag, ratings)
+    if neg:
+        return web.json_response({"state": "miss", "tag": tag,
+                                  "ratings": ratings,
+                                  "reason": neg.get("reason")},
+                                 headers=_NO_STORE)
+    job = _fetch_jobs.get(_cache_key(tag, ratings))
+    if job:
+        out = {"state": job.get("state"), "tag": tag, "ratings": ratings,
+               "reason": job.get("reason"), "detail": job.get("detail")}
+        if job.get("state") == "done":
+            out["url"] = _fetch_url(tag, ratings)
+            out["entry"] = job.get("entry")
+        return web.json_response(out, headers=_NO_STORE)
+    return web.json_response({"state": "idle", "tag": tag,
+                              "ratings": ratings}, headers=_NO_STORE)
+
+
+@PromptServer.instance.routes.post("/dbtags/imgcache/clear")
+async def clear_img_cache(request):
+    try:
+        data = await request.json()
+    except Exception:
+        data = None
+    tag = data.get("tag") if isinstance(data, dict) else None
+    if tag and not _valid_fetch_tag(tag):
+        return web.json_response({"ok": False, "error": "bad tag"},
+                                 status=400, headers=_NO_STORE)
+    return web.json_response({"ok": True, "stats": _cache_clear(tag)},
+                             headers=_NO_STORE)
+
+
+@PromptServer.instance.routes.post("/dbtags/fetch/test")
+async def test_img_fetch(request):
+    proxy = _resolve_fetch_proxy()
+    url = ("https://danbooru.donmai.us/counts/posts.json?"
+           + urllib.parse.urlencode({"tags": "hatsune_miku rating:general"}))
+    t0 = time.time()
+    try:
+        timeout = aiohttp.ClientTimeout(total=15, sock_connect=8, sock_read=10)
+        async with aiohttp.ClientSession() as sess:
+            async with sess.get(url, proxy=proxy, timeout=timeout,
+                                headers={"User-Agent": IMG_FETCH_UA}) as r:
+                status = r.status
+        ms = int((time.time() - t0) * 1000)
+        return web.json_response({"ok": status == 200, "status": status,
+                                  "ms": ms, "proxy": proxy},
+                                 headers=_NO_STORE)
+    except Exception as e:
+        ms = int((time.time() - t0) * 1000)
+        return web.json_response({"ok": False, "error": str(e), "ms": ms,
+                                  "proxy": proxy}, status=502,
+                                 headers=_NO_STORE)
 
 
 def get_ext_dir(subpath=None):
