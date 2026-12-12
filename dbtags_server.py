@@ -26,6 +26,7 @@ Optional debug log (only when $DBTAGS_DEBUG is set) writes to debug.log.
 """
 
 import asyncio
+import hashlib
 import json
 import os
 import re
@@ -296,12 +297,13 @@ IMG_DL_TMP = os.path.join(BASE, ".imgpack_dl")
 IMG_7Z_ENV = "DBTAGS_7Z"
 IMG_PROXY_ENV = "DBTAGS_IMG_PROXY"
 IMG_PROXY_FILE = os.path.join(BASE, "imgpack_proxy.txt")
+IMG_PROXY_JSON = os.path.join(BASE, "imgpack_proxy.json")
 # peak disk need: archive(s) on disk + the unpacked copy (unpacked is ~same
 # size, images are already compressed); keep a small margin on top.
 IMG_DISK_NEED = {"small": 400 * 1024 ** 2, "large": 3200 * 1024 ** 2}
 
 _dl = {
-    "state": "idle",       # idle | downloading | extracting | done | error
+    "state": "idle",       # idle | downloading | extracting | done | error | cancelled
     "pack": None,
     "file": None,
     "files_done": 0,
@@ -310,11 +312,17 @@ _dl = {
     "total_bytes": 0,      # cumulative, grows as each file's length is known
     "file_bytes": 0,
     "file_total": 0,
+    "sha256": {},          # file name -> digest of what we downloaded
+    "cancel": False,
     "error": None,
     "started": None,
     "finished": None,
 }
 _dl_task = None
+
+
+class _DownloadCancelled(Exception):
+    pass
 
 
 def _pack_files(pack):
@@ -353,20 +361,15 @@ def _safe_member_path(name):
     return full
 
 
-def _resolve_fetch_proxy():
-    """Proxy for the release downloader, resolved per request so a local
-    override file can be edited without restarting ComfyUI.
+def _valid_proxy_url(url):
+    try:
+        u = urllib.parse.urlparse(url)
+        return u.scheme in ("http", "https") and bool(u.hostname)
+    except Exception:
+        return False
 
-    Order: explicit env -> <dataset>/imgpack_proxy.txt -> standard env ->
-    Windows system proxy (only when ProxyEnable=1). The registry is read
-    because this machine's v2ray port is listening while the system toggle
-    is off; the file is the explicit escape hatch for that state.
-    """
-    for name in (IMG_PROXY_ENV, "HTTPS_PROXY", "https_proxy",
-                 "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
-        val = os.environ.get(name, "").strip()
-        if val:
-            return val
+
+def _read_proxy_file():
     try:
         if os.path.isfile(IMG_PROXY_FILE):
             with open(IMG_PROXY_FILE, "r", encoding="utf-8") as f:
@@ -376,6 +379,47 @@ def _resolve_fetch_proxy():
                         return line
     except OSError:
         pass
+    return ""
+
+
+def _proxy_config():
+    """UI-managed proxy config. JSON wins; the old txt file is migrated as
+    mode=manual so existing installs keep working without a restart."""
+    cfg = {"mode": "auto", "url": ""}
+    try:
+        if os.path.isfile(IMG_PROXY_JSON):
+            with open(IMG_PROXY_JSON, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict) and data.get("mode") in ("auto", "off", "manual"):
+                cfg["mode"] = data["mode"]
+                cfg["url"] = str(data.get("url") or "").strip()
+                return cfg
+    except Exception as e:
+        _log("proxy json load failed: %r" % e)
+    legacy = _read_proxy_file()
+    if legacy:
+        return {"mode": "manual", "url": legacy}
+    return cfg
+
+
+def _resolve_fetch_proxy():
+    """Proxy for the release downloader, resolved per request.
+
+    auto: DBTAGS_IMG_PROXY -> standard proxy env -> Windows system proxy
+          (only when ProxyEnable=1) -> legacy imgpack_proxy.txt
+    manual: the URL saved by the UI
+    off: never use a proxy
+    """
+    cfg = _proxy_config()
+    if cfg["mode"] == "off":
+        return None
+    if cfg["mode"] == "manual":
+        return cfg["url"] if _valid_proxy_url(cfg["url"]) else None
+    for name in (IMG_PROXY_ENV, "HTTPS_PROXY", "https_proxy",
+                 "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+        val = os.environ.get(name, "").strip()
+        if val:
+            return val
     if os.name == "nt":
         try:
             import winreg
@@ -391,7 +435,8 @@ def _resolve_fetch_proxy():
                     return server if "://" in server else "http://" + server
         except Exception:
             pass
-    return None
+    legacy = _read_proxy_file()
+    return legacy or None
 
 
 def _find_7z():
@@ -410,6 +455,12 @@ def _find_7z():
 
 
 def _unpack_zip(zpath):
+    # explicit CRC pass before touching dataset/: a corrupted member should
+    # fail here, not leave a half-written image pack behind
+    with zipfile.ZipFile(zpath) as z:
+        bad = z.testzip()
+        if bad:
+            raise RuntimeError("zip CRC mismatch: %s" % bad)
     count = 0
     with zipfile.ZipFile(zpath) as z:
         for info in z.infolist():
@@ -450,55 +501,109 @@ async def _fetch_pack_file(sess, name, proxy=None):
     url = IMG_RELEASE_BASE + urllib.parse.quote(name)
     dest = os.path.join(IMG_DL_TMP, name)
     part = dest + ".part"
+    if os.path.isfile(dest):
+        size = os.path.getsize(dest)
+        _dl["file_total"] = size
+        _dl["file_bytes"] = size
+        _dl["bytes"] = _dl.get("bytes", 0) + size
+        _dl["total_bytes"] = _dl.get("total_bytes", 0) + size
+        _log("imgpack reuse complete file: %s (%d bytes)" % (name, size))
+        return size
+    offset = os.path.getsize(part) if os.path.isfile(part) else 0
+    headers = {"Range": "bytes=%d-" % offset} if offset else {}
     timeout = aiohttp.ClientTimeout(total=None, sock_connect=30, sock_read=120)
-    async with sess.get(url, timeout=timeout, proxy=proxy) as r:
-        if r.status != 200:
+    h = hashlib.sha256()
+    if offset:
+        with open(part, "rb") as f:
+            for b in iter(lambda: f.read(1 << 20), b""):
+                h.update(b)
+    if _dl.get("cancel"):
+        raise _DownloadCancelled()
+    async with sess.get(url, timeout=timeout, proxy=proxy,
+                        headers=headers) as r:
+        if r.status == 416 and offset:
+            raise RuntimeError("range not satisfiable for %s; remove %s.part "
+                               "and retry" % (name, name))
+        if r.status not in (200, 206):
             raise RuntimeError("HTTP %s for %s (release not published yet?)"
                                % (r.status, name))
-        total = int(r.headers.get("Content-Length") or 0)
+        if r.status == 206:
+            m = re.search(r"/(\d+)\s*$", r.headers.get("Content-Range", ""))
+            total = (int(m.group(1)) if m
+                     else offset + int(r.headers.get("Content-Length") or 0))
+            mode = "ab" if offset else "wb"
+        else:
+            # server ignored Range -> restart this file from zero
+            offset = 0
+            h = hashlib.sha256()
+            total = int(r.headers.get("Content-Length") or 0)
+            mode = "wb"
         _dl["file_total"] = total
-        _dl["file_bytes"] = 0
-        if total:
-            _dl["total_bytes"] = _dl.get("total_bytes", 0) + total
-        with open(part, "wb") as f:
+        _dl["file_bytes"] = offset
+        _dl["bytes"] = _dl.get("bytes", 0) + offset
+        _dl["total_bytes"] = _dl.get("total_bytes", 0) + total
+        with open(part, mode) as f:
             async for chunk in r.content.iter_chunked(1 << 20):
+                if _dl.get("cancel"):
+                    raise _DownloadCancelled()
                 f.write(chunk)
+                h.update(chunk)
                 _dl["file_bytes"] += len(chunk)
                 _dl["bytes"] = _dl.get("bytes", 0) + len(chunk)
-        got = _dl["file_bytes"]
-        if total and got != total:
-            raise RuntimeError("size mismatch for %s: got %d expected %d"
-                               % (name, got, total))
+    got = os.path.getsize(part)
+    if total and got != total:
+        raise RuntimeError("size mismatch for %s: got %d expected %d"
+                           % (name, got, total))
+    _dl.setdefault("sha256", {})[name] = h.hexdigest()
     os.replace(part, dest)
     return got
 
 
 async def _imgpack_job(pack, files):
     proxy = _resolve_fetch_proxy()
+    extract_failed = False
     try:
-        shutil.rmtree(IMG_DL_TMP, ignore_errors=True)
         os.makedirs(IMG_DL_TMP, exist_ok=True)
+        # keep only this pack's files/partials; a cancelled job for another
+        # pack must not keep eating disk
+        keep = set(files) | {n + ".part" for n in files}
+        for n in os.listdir(IMG_DL_TMP):
+            if n not in keep:
+                p = os.path.join(IMG_DL_TMP, n)
+                if os.path.isdir(p):
+                    shutil.rmtree(p, ignore_errors=True)
+                else:
+                    os.remove(p)
         async with aiohttp.ClientSession() as sess:
             for i, name in enumerate(files):
+                if _dl.get("cancel"):
+                    raise _DownloadCancelled()
                 _dl["file"] = name
                 _dl["files_done"] = i
                 await _fetch_pack_file(sess, name, proxy)
+        if _dl.get("cancel"):
+            raise _DownloadCancelled()
         _dl["state"] = "extracting"
         _dl["files_done"] = len(files)
         count = await asyncio.to_thread(_unpack_pack, IMG_DL_TMP, files)
-        _dl.update(state="done", finished=time.time())
+        _dl.update(state="done", file=None, finished=time.time())
         _log("imgpack install done: %s (%d files unpacked)" % (pack, count))
+    except _DownloadCancelled:
+        _dl.update(state="cancelled", finished=time.time())
+        _log("imgpack install cancelled: %s" % pack)
     except Exception as e:
         msg = str(e)
         if not proxy and any(k in msg.lower() for k in
                              ("cannot connect", "timeout", "timed out", "超时")):
-            msg += (" - GitHub is unreachable directly; create "
-                    "dataset/imgpack_proxy.txt with http://127.0.0.1:10809 "
-                    "or set %s" % IMG_PROXY_ENV)
+            msg += (" - GitHub is unreachable directly; set the download "
+                    "proxy in the image-pack card (or dataset/imgpack_proxy.txt)")
+        if _dl.get("state") == "extracting":
+            extract_failed = True
         _dl.update(state="error", error=msg, finished=time.time())
         _log("imgpack install failed: %s: %r" % (pack, e))
     finally:
-        shutil.rmtree(IMG_DL_TMP, ignore_errors=True)
+        if _dl.get("state") == "done" or extract_failed:
+            shutil.rmtree(IMG_DL_TMP, ignore_errors=True)
 
 
 @PromptServer.instance.routes.post("/dbtags/imgpack/download")
@@ -529,10 +634,27 @@ async def start_imgpack_download(request):
             status=507, headers=_NO_STORE)
     _dl.update(state="downloading", pack=pack, file=None, files_done=0,
                files_total=len(files), bytes=0, total_bytes=0,
-               file_bytes=0, file_total=0, error=None,
-               started=time.time(), finished=None)
+               file_bytes=0, file_total=0, sha256={}, cancel=False,
+               error=None, started=time.time(), finished=None)
     _dl_task = asyncio.create_task(_imgpack_job(pack, files))
     return web.json_response({"ok": True, "pack": pack, "files": files},
+                             headers=_NO_STORE)
+
+
+@PromptServer.instance.routes.post("/dbtags/imgpack/download/cancel")
+async def cancel_imgpack_download(request):
+    """Stop after the current chunk; keep .part files so the next click
+    resumes instead of re-downloading 600MB volumes."""
+    if _dl.get("state") == "extracting":
+        return web.json_response(
+            {"ok": False, "error": "extracting; cannot cancel now"},
+            status=409, headers=_NO_STORE)
+    if _dl.get("state") != "downloading":
+        return web.json_response(
+            {"ok": False, "error": "no active download"},
+            status=409, headers=_NO_STORE)
+    _dl["cancel"] = True
+    return web.json_response({"ok": True, "state": "cancelling"},
                              headers=_NO_STORE)
 
 
@@ -541,6 +663,47 @@ async def imgpack_download_status(request):
     out = dict(_dl)
     if out.get("started") and not out.get("finished"):
         out["elapsed"] = round(time.time() - out["started"], 1)
+    return web.json_response(out, headers=_NO_STORE)
+
+
+@PromptServer.instance.routes.get("/dbtags/imgpack/proxy")
+async def get_imgpack_proxy(request):
+    cfg = _proxy_config()
+    out = dict(cfg)
+    out["resolved"] = _resolve_fetch_proxy()
+    return web.json_response(out, headers=_NO_STORE)
+
+
+@PromptServer.instance.routes.post("/dbtags/imgpack/proxy")
+async def set_imgpack_proxy(request):
+    try:
+        data = await request.json()
+    except Exception:
+        data = None
+    if not isinstance(data, dict) or data.get("mode") not in (
+            "auto", "off", "manual"):
+        return web.json_response({"ok": False, "error": "bad mode"},
+                                 status=400, headers=_NO_STORE)
+    mode = data["mode"]
+    url = str(data.get("url") or "").strip()
+    if mode == "manual" and not _valid_proxy_url(url):
+        return web.json_response(
+            {"ok": False, "error": "manual proxy must be http(s)://host:port"},
+            status=400, headers=_NO_STORE)
+    if mode != "manual":
+        url = ""
+    try:
+        tmp = IMG_PROXY_JSON + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"mode": mode, "url": url}, f, ensure_ascii=False)
+        os.replace(tmp, IMG_PROXY_JSON)
+    except OSError as e:
+        return web.json_response({"ok": False, "error": str(e)},
+                                 status=500, headers=_NO_STORE)
+    cfg = _proxy_config()
+    out = dict(cfg)
+    out["resolved"] = _resolve_fetch_proxy()
+    _log("imgpack proxy set: mode=%s url=%s" % (mode, url))
     return web.json_response(out, headers=_NO_STORE)
 
 

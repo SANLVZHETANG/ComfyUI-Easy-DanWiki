@@ -5378,7 +5378,13 @@ class Styler {
 			} catch (e) { void 0; }
 		}
 		if (!g.isConnected) return; // settings closed while probing
-		hint.textContent = "点 × 由服务端自动下载并解压；✓ 已装 · × 未装 · ! 不完整";
+		let proxyCfg = null;
+		try {
+			const pr = await fetch("/dbtags/imgpack/proxy", { cache: "no-store" });
+			if (pr.ok) proxyCfg = await pr.json();
+		} catch (e) { void 0; }
+		if (!g.isConnected) return;
+		hint.textContent = "点 × 自动下载/续传；✓ 已装 · × 未装 · ! 不完整";
 		for (const s of stats) {
 			const chips = [];
 			for (const [k, arr] of [["small", s.small], ["large", s.large]]) {
@@ -5438,14 +5444,22 @@ class Styler {
 				},
 			}),
 		]));
+		if (proxyCfg) g.append(this.#imgpackProxyRow(proxyCfg));
 	}
 
 	/* v0.5.2 auto-install: POST starts the server job, then poll it and refresh
 	   the card when it finishes. The browser cannot write into dataset/, so the
 	   download + unzip happens server-side; the old deep link remains the
-	   fallback when the route is missing (older server). */
+	   fallback when the route is missing (older server). v0.5.3: large packs
+	   ask first, the job can be cancelled (partials kept for resume) and the
+	   card shows the server's proxy config. */
 	async #imgpackDownload(catKey, size, btn, hint, sizeName) {
 		if (btn.dataset.busy) return;
+		if (size === "large" && catKey !== "5_meta") {
+			const est = catKey === "4_character" ? "约 1.2GB" : "约 1.4GB";
+			if (!window.confirm(`${sizeName}包 ${est}，将下载并解压到 dataset/，`
+				+ "需要约 3GB 临时空间。继续？")) return;
+		}
 		const pack = `${catKey}_${size}`;
 		const original = btn.textContent;
 		const fallback = () => window.open(size === "small"
@@ -5475,6 +5489,25 @@ class Styler {
 			hint.textContent = `下载失败：${e?.message || e}`;
 			return;
 		}
+		const cancelBtn = $el("button.dbtags-ac-ip-chip.miss.dl", {
+			textContent: "取消",
+			title: "取消下载；已下载的部分会保留，下次点击继续",
+		});
+		cancelBtn.addEventListener("click", async () => {
+			cancelBtn.disabled = true;
+			cancelBtn.textContent = "取消中…";
+			try {
+				const r = await fetch("/dbtags/imgpack/download/cancel",
+					{ method: "POST" });
+				const j = await r.json().catch(() => ({}));
+				if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+			} catch (e) {
+				cancelBtn.disabled = false;
+				cancelBtn.textContent = "取消";
+				hint.textContent = `取消失败：${e?.message || e}`;
+			}
+		});
+		hint.append(" ", cancelBtn);
 		const timer = setInterval(async () => {
 			if (!btn.isConnected) { clearInterval(timer); return; } // panel closed
 			let st;
@@ -5489,6 +5522,7 @@ class Styler {
 				clearInterval(timer);
 				delete btn.dataset.busy;
 				btn.textContent = original;
+				cancelBtn.remove();
 				if (msg) hint.textContent = msg;
 			};
 			if (st.state === "idle") {
@@ -5504,9 +5538,14 @@ class Styler {
 				btn.textContent = pct == null ? `${sizeName} 下载…` : `${sizeName} ${pct}%`;
 			} else if (st.state === "extracting") {
 				btn.textContent = `${sizeName} 解压…`;
+				cancelBtn.disabled = true;
+				cancelBtn.textContent = "解压中";
+			} else if (st.state === "cancelled") {
+				stop("已取消；断点已保留，再点一次可续传");
 			} else if (st.state === "done") {
 				clearInterval(timer);
 				delete btn.dataset.busy;
+				cancelBtn.remove();
 				hint.textContent = "安装完成，正在重新检测…";
 				const g = hint.parentElement;
 				if (!g?.isConnected) return;
@@ -5514,9 +5553,62 @@ class Styler {
 					.forEach((x) => x.remove());
 				void this.#imgpackFill(g, hint);
 			} else if (st.state === "error") {
-				stop(`安装失败：${st.error || "未知错误"}`);
+				stop(`安装失败：${st.error || "未知错误"}（断点已保留）`);
 			}
 		}, 700);
+	}
+
+	#imgpackProxyRow(cfg) {
+		const mode = cfg?.mode || "auto";
+		const sel = $el("select", { title: "自动 = 环境变量/系统代理；手动 = 下面填写的代理" }, [
+			$el("option", { value: "auto", textContent: "自动" }),
+			$el("option", { value: "off", textContent: "直连" }),
+			$el("option", { value: "manual", textContent: "手动" }),
+		]);
+		sel.value = mode;
+		const input = $el("input.dbtags-ac-styler-num", {
+			type: "text",
+			placeholder: "http://127.0.0.1:10809",
+			title: "手动代理地址，如 http://127.0.0.1:10809",
+		});
+		input.value = cfg?.url || "";
+		input.disabled = mode !== "manual";
+		sel.addEventListener("change", () => {
+			input.disabled = sel.value !== "manual";
+		});
+		const status = $el("span.dbtags-ac-ip-stats", {
+			textContent: cfg?.resolved ? `当前：${cfg.resolved}` : "当前：直连",
+		});
+		status.style.flex = "1";
+		status.style.overflow = "hidden";
+		status.style.textOverflow = "ellipsis";
+		status.style.whiteSpace = "nowrap";
+		const save = $el("button.dbtags-ac-ip-chip.dl", { textContent: "保存" });
+		save.style.marginLeft = "auto";
+		save.addEventListener("click", async () => {
+			save.disabled = true;
+			save.textContent = "保存中…";
+			try {
+				const r = await fetch("/dbtags/imgpack/proxy", {
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					body: JSON.stringify({ mode: sel.value, url: input.value.trim() }),
+				});
+				const j = await r.json().catch(() => ({}));
+				if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+				status.textContent = "已保存 · 当前：" + (j.resolved || "直连");
+			} catch (e) {
+				status.textContent = `保存失败：${e?.message || e}`;
+			}
+			save.disabled = false;
+			save.textContent = "保存";
+		});
+		const label = $el("span.dbtags-ac-styler-label", { textContent: "代理" });
+		label.style.flex = "0 0 42px";
+		return $el("div", {}, [
+			$el("div.dbtags-ac-styler-row", {}, [label, sel, input]),
+			$el("div.dbtags-ac-styler-row", {}, [status, save]),
+		]);
 	}
 
 	#buildPickers() {
