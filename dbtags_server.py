@@ -1100,28 +1100,37 @@ def _rank_fetch_posts(posts, cat):
 async def _fetch_danbooru(tag, ratings, cat, proxy):
     q = tag + " rating:" + ratings + " order:score"
     only = IMG_FETCH_ONLY if cat == 4 else IMG_FETCH_ONLY_LEAN
-    limit = "50" if cat == 4 else "20"
-    api = ("https://danbooru.donmai.us/posts.json?"
-           + urllib.parse.urlencode({"tags": q, "limit": limit,
-                                     "only": only}))
+    # video-heavy tags (internal_cumshot etc.) can have 43/50 mp4 in the
+    # top-20/50; fetch a wider window only when the first pass is unusable
+    limits = ["50", "100"] if cat == 4 else ["20", "50"]
     timeout = aiohttp.ClientTimeout(total=25, sock_connect=8, sock_read=15)
     buf = None
+    posts = []
+    chosen, cands = None, []
     async with aiohttp.ClientSession() as sess:
-        async with sess.get(api, proxy=proxy, timeout=timeout,
-                            headers={"User-Agent": IMG_FETCH_UA}) as r:
-            if r.status == 403:
-                raise _FetchMiss("forbidden", "HTTP 403 from Danbooru")
-            if r.status == 429:
-                raise _FetchMiss("network", "HTTP 429 rate limited")
-            if r.status != 200:
-                raise _FetchMiss("network", "HTTP %s from Danbooru" % r.status)
-            posts = await r.json()
-        if not isinstance(posts, list):
-            posts = []
-        chosen, cands = _rank_fetch_posts(posts, cat)
+        for limit in limits:
+            api = ("https://danbooru.donmai.us/posts.json?"
+                   + urllib.parse.urlencode({"tags": q, "limit": limit,
+                                             "only": only}))
+            async with sess.get(api, proxy=proxy, timeout=timeout,
+                                headers={"User-Agent": IMG_FETCH_UA}) as r:
+                if r.status == 403:
+                    raise _FetchMiss("forbidden", "HTTP 403 from Danbooru")
+                if r.status == 429:
+                    raise _FetchMiss("network", "HTTP 429 rate limited")
+                if r.status != 200:
+                    raise _FetchMiss("network",
+                                     "HTTP %s from Danbooru" % r.status)
+                posts = await r.json()
+            if not isinstance(posts, list):
+                posts = []
+            chosen, cands = _rank_fetch_posts(posts, cat)
+            if chosen or not posts:
+                break
         if not chosen:
             raise _FetchMiss("noresults" if not posts else "filtered",
-                             "%d posts, %d usable" % (len(posts), len(cands)))
+                             "%d posts, %d usable (widened to %s)"
+                             % (len(posts), len(cands), limits[-1]))
 
         p = chosen
         typ, url = _fetch_variant(p)
