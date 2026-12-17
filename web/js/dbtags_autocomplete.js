@@ -10,19 +10,23 @@ import { $el } from "../../../scripts/ui.js";
 // stylesheet: load dbtags_autocomplete.css (same dir as this file)
 /* versioning follows semver: MAJOR = incompatible changes,
 MINOR = new features, PATCH = fixes (current scheme set at v0.1.1) */
-const VERSION = "v0.5.4";  // display only (status line); tag git with this label
+const VERSION = "v0.6.0";  // display only (status line); tag git with this label
 /* Split cache keys: DATA_V rides the category index JSONs + image URLs,
 ASSET_V rides the two stylesheet links. Bump DATA_V only when the data/image
 store actually changes (rebuild -> users re-fetch ~25MB by design); bump
 ASSET_V for any CSS/theming change (only ~66KB). Pure-js fixes need neither
 (ComfyUI serves this file itself with ETag/Last-Modified). */
 const DATA_V = "v0.4.7e";
-const ASSET_V = "a46";
+const ASSET_V = "a47";
 /* v0.5: image-POOL cache generation, decoupled from DATA_V (index).
    Every /dbtags/image URL carries &v=<IMG_V>; bump when the packs
    change (re-cuts, install-fixes, cache pollution) - pack refreshes
    must never re-download the 25MB index. */
 const IMG_V = "v0.5.0";
+/* v0.6.0: LoRA index generation (never reuse old values) */
+const LORA_V = "v1";
+const LORAS_URL = "/dbtags/loras";
+const LORA_PREVIEW_URL = "/dbtags/lora/preview";
 {
 	const url = new URL("./dbtags_autocomplete.css", import.meta.url);
 	url.search = "?v=" + ASSET_V;
@@ -1295,6 +1299,131 @@ class CaretHelper {
 	}
 }
 
+/* ---- v0.6.0 LoRA helpers ---- */
+let _loras = null;
+let _loraLoadError = null;
+let _loraLoading = null;
+let _loraOpts = null;
+const LORA_FALLBACK_OPTIONS = {
+	samplers: ["euler_ancestral", "euler", "dpmpp_2m", "dpmpp_2m_sde", "ddim", "uni_pc"],
+	schedulers: ["normal", "karras", "exponential", "sgm_uniform", "simple", "ddim_uniform"],
+	checkpoints: [],
+};
+
+function loraOn() {
+	return Config.get("loraGate", "true") !== "false";
+}
+
+function loraPreviewUrl(lora) {
+	if (!lora || !lora.preview || !lora.file) return "";
+	return `${LORA_PREVIEW_URL}?name=${encodeURIComponent(lora.file)}&v=${lora.preview_v || lora.mtime || 0}`;
+}
+
+function loraTopTags(lora, n, excludeTrigger = true) {
+	const out = [];
+	const trig = normName(lora && lora.trigger ? lora.trigger : "");
+	for (const row of (lora && lora.top_tags) || []) {
+		const tag = Array.isArray(row) ? row[0] : String(row);
+		if (!tag) continue;
+		if (excludeTrigger && trig && normName(tag) === trig) continue;
+		if (!out.includes(tag)) out.push(tag);
+		if (out.length >= n) break;
+	}
+	return out;
+}
+
+function loraSizePresets() {
+	return [
+		["832x1216", "832×1216 竖图（默认）"],
+		["768x1024", "768×1024 快速"],
+		["640x896", "640×896 省显存"],
+		["1024x1024", "1024×1024 方形"],
+		["1216x832", "1216×832 横图"],
+	];
+}
+
+async function reloadLoras(rescan = false) {
+	if (_loraLoading) return _loraLoading;
+	_loraLoading = (async () => {
+		try {
+			const r = rescan
+				? await fetch("/dbtags/loras/rescan", {
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					body: "{}",
+				})
+				: await fetch(LORAS_URL, { cache: "no-store" });
+			if (!r.ok) throw new Error("HTTP " + r.status);
+			const j = await r.json();
+			_loras = Array.isArray(j.items) ? j.items : [];
+			_loraLoadError = null;
+			return _loras;
+		} catch (e) {
+			_loraLoadError = String(e);
+			_loras = null;
+			throw e;
+		} finally {
+			_loraLoading = null;
+		}
+	})();
+	return _loraLoading;
+}
+
+async function ensureLoras(force = false) {
+	if (!force && _loras) return _loras;
+	return reloadLoras(force);
+}
+
+async function ensureLoraOptions() {
+	if (_loraOpts) return _loraOpts;
+	try {
+		const r = await fetch("/dbtags/lora/options", { cache: "no-store" });
+		if (r.ok) {
+			const j = await r.json();
+			if (j && Array.isArray(j.samplers)) {
+				_loraOpts = j;
+				return _loraOpts;
+			}
+		}
+	} catch (e) { /* fall through to fallback */ }
+	return LORA_FALLBACK_OPTIONS;
+}
+
+function insertTextOrCopy(text) {
+	if (!text) return;
+	if (_activeAC && _activeAC.el && _activeAC.el.isConnected) {
+		try {
+			_activeAC.insertWikiTag(text);
+			return;
+		} catch (e) { /* fall through to copy */ }
+	}
+	copyText(text);
+}
+
+function showLoraPreviewCard(lora) {
+	const url = loraPreviewUrl(lora);
+	if (!url) return;
+	document.querySelectorAll(".dbtags-ac-imgcard--lora").forEach((x) => x.remove());
+	const card = $el("div.dbtags-ac-imgcard.dbtags-ac-imgcard--lora", {}, [
+		$el("div.dbtags-ac-imgcard-head", {}, [
+			$el("div.dbtags-ac-imgcard-title", { textContent: `${lora.name}  LoRA` }),
+			$el("span.dbtags-ac-imgcard-x", { textContent: "×", onclick: () => card.remove() }),
+		]),
+		$el("img.dbtags-ac-imgcard-img", { src: url }),
+	]);
+	card.style.left = Math.max(8, (window.innerWidth - 380) / 2) + "px";
+	card.style.top = Math.max(8, (window.innerHeight - 400) / 2) + "px";
+	const onKey = (e) => {
+		if (e.key === "Escape") {
+			card.remove();
+			document.removeEventListener("keydown", onKey, true);
+		}
+	};
+	document.addEventListener("keydown", onKey, true);
+	card.addEventListener("click", (e) => { if (e.target === card) card.remove(); });
+	document.body.append(card);
+}
+
 /* ---- autocomplete overlay (list + info panel) ---- */
 const AC_INSTANCES = new Set(); // live completions, for settings-driven refresh
 let _activeAC = null; // the instance whose popup showed last (wiki-add target)
@@ -1436,6 +1565,52 @@ function buildGroupRow(g) {
 		$el("span.dbtags-ac-zh", { textContent: g.zh ? " " + g.n.replace(/_/g, " ") : "" }),
 		$el("span.dbtags-ac-count", { textContent: String(groupTotal(g)), title: "组内成员数" }),
 	);
+	return row;
+}
+
+/* v0.6.0: LoRA candidate rows (one row per logical LoRA; versions expand) */
+function buildLoraRow(it, opts = {}) {
+	const row = $el("div.dbtags-ac-item.dbtags-ac-lora");
+	const thumbUrl = Config.get("loraPreview", "true") !== "false" ? loraPreviewUrl(it) : "";
+	const ph = () => $el("span.dbtags-ac-lora-thumb.dbtags-ac-lora-thumb--ph", {
+		textContent: (it.name || "?").slice(0, 1).toUpperCase(),
+	});
+	if (thumbUrl) {
+		const img = $el("img.dbtags-ac-lora-thumb", { src: thumbUrl, loading: "lazy", alt: "" });
+		img.onerror = () => img.replaceWith(ph());
+		row.append(img);
+	} else {
+		row.append(ph());
+	}
+	const meta = [];
+	if (it.trigger) meta.push(it.trigger);
+	if (it.epoch != null) meta.push(`e${it.epoch}`);
+	row.append($el("span.dbtags-ac-name", { textContent: it.name }));
+	row.append($el("span.dbtags-ac-zh", { textContent: meta.join(" · ") }));
+	const tags = loraTopTags(it, 2);
+	if (tags.length) {
+		row.append($el("span.dbtags-ac-lora-tags", { textContent: tags.join(" ") }));
+	}
+	const nver = (it.versions || []).length;
+	if (nver > 1) {
+		const chip = $el("button.dbtags-ac-lora-ver", {
+			type: "button",
+			textContent: `×${nver}`,
+			title: "展开/收起各 epoch 版本",
+		});
+		if (opts.expanded) chip.classList.add("dbtags-ac-lora-ver--open");
+		row.append(chip);
+	}
+	return row;
+}
+
+function buildLoraVersionRow(it, v) {
+	const row = $el("div.dbtags-ac-item.dbtags-ac-lora.dbtags-ac-lora-sub");
+	row.append($el("span.dbtags-ac-lora-subdot", { textContent: "↳" }));
+	const label = v.epoch != null ? `e${v.epoch}` : (v.file || "").replace(/^.*\//, "").replace(/\.[^.]+$/, "");
+	row.append($el("span.dbtags-ac-name", { textContent: label }));
+	row.append($el("span.dbtags-ac-zh", { textContent: (v.file || "").replace(/^.*\//, "") }));
+	if (v.steps != null) row.append($el("span.dbtags-ac-count", { textContent: `${v.steps} 步` }));
 	return row;
 }
 
@@ -1958,6 +2133,223 @@ class DBTagsAutoComplete {
 		this.#setSelected(this.current[0]);
 	}
 
+	/* ---- v0.6.0 LoRA completion (lora:/lo:/<lora:) ---- */
+	#loraQuery() {
+		const before = this.helper.getBeforeCursor();
+		if (!before?.length) return null;
+		const m = before.match(/((?:<)?lora|lo)[:：]([^,;"|{}()\n。！？，、；:：]*)$/i);
+		if (!m) return null;
+		const i = before.length - m[0].length;
+		if (i > 0 && !/[,;"|{}()\n。！？，、；：\s]/.test(before[i - 1])) return null;
+		return {
+			frag: m[0],
+			rest: (m[2] || "").trim(),
+			syntax: m[0].startsWith("<"),
+			start: i,
+			end: before.length,
+		};
+	}
+
+	#toggleLoraExpand(lora) {
+		if (!lora) return;
+		this._loraExpanded = this._loraExpanded || new Set();
+		if (this._loraExpanded.has(lora.file)) this._loraExpanded.delete(lora.file);
+		else this._loraExpanded.add(lora.file);
+		if (this._lq) this.#renderLoras(this._lq.rest, this._lq.syntax);
+	}
+
+	#renderLoras(rest, syntax) {
+		const seq = (this._loraSeq = (this._loraSeq || 0) + 1);
+		const kw = (rest || "").toLowerCase();
+		const render = () => {
+			if (seq !== this._loraSeq) return;
+			const all = _loras || [];
+			const filtered = all.filter((it) => {
+				if (!kw) return true;
+				const hay = [
+					it.name, it.dir, it.file, it.trigger,
+					...(it.triggers || []),
+					...((it.top_tags || []).map((x) => Array.isArray(x) ? x[0] : String(x))),
+				].join(" ").toLowerCase();
+				return hay.includes(kw);
+			}).sort((a, b) => (Number(b.preview) - Number(a.preview)) || String(a.name).localeCompare(String(b.name)));
+			const rows = [];
+			const items = [];
+			for (const it of filtered) {
+				const expanded = this._loraExpanded?.has(it.file);
+				const row = buildLoraRow(it, { expanded, syntax });
+				const item = { lora: it, version: null, el: row };
+				row.addEventListener("click", (e) => {
+					if (e.target.closest(".dbtags-ac-lora-ver")) return;
+					this.#setSelected(item);
+					this.#insertLora(item);
+				});
+				row.addEventListener("mouseenter", () => this.#setSelected(item));
+				const chip = row.querySelector(".dbtags-ac-lora-ver");
+				if (chip) chip.addEventListener("click", (e) => {
+					e.stopPropagation();
+					this.#toggleLoraExpand(it);
+				});
+				rows.push(row);
+				items.push(item);
+				if (expanded && (it.versions || []).length > 1) {
+					for (const v of it.versions) {
+						const sub = buildLoraVersionRow(it, v);
+						const subItem = { lora: it, version: v, el: sub };
+						sub.addEventListener("click", (e) => {
+							e.stopPropagation();
+							this.#setSelected(subItem);
+							this.#insertLora(subItem);
+						});
+						sub.addEventListener("mouseenter", () => this.#setSelected(subItem));
+						rows.push(sub);
+						items.push(subItem);
+					}
+				}
+			}
+			if (!items.length) {
+				const msg = _loraLoadError
+					? "LoRA 服务不可用（请更新后端并重启 ComfyUI）"
+					: (_loras ? "没有匹配的 LoRA" : "正在扫描 LoRA…");
+				rows.push($el("div.dbtags-ac-empty", { textContent: msg }));
+			} else {
+				rows.push($el("div.dbtags-ac-empty", {
+					textContent: `共 ${filtered.length} 个 LoRA · Enter 插入 · Shift+Enter 展开版本/插路径 · ×N 展开`,
+				}));
+			}
+			this.list.replaceChildren(...rows);
+			if (!this.wrap.isConnected) document.body.append(this.wrap);
+			this.wrap.style.display = "";
+			_activeAC = this;
+			this.#place();
+			this.current = items;
+			if (items.length) this.#setSelected(items[0]);
+			else this.selected = null;
+		};
+		if (_loras) {
+			render();
+			return;
+		}
+		this.#showEmpty("正在扫描 LoRA…");
+		ensureLoras().then(render).catch(render);
+	}
+
+	#insertLora(item, modeOverride = "") {
+		const lora = item && item.lora;
+		if (!lora) return;
+		const ver = item.version
+			|| (lora.versions || []).find((v) => v.file === lora.file)
+			|| { file: lora.file, epoch: lora.epoch };
+		const lq = this._lq || this.#loraQuery();
+		const strength = Config.getNum("loraStrength", 0.8);
+		let mode = modeOverride || (lq?.syntax ? "a1111" : Config.get("loraInsert", "trigger"));
+		const trigger = lora.trigger || lora.name;
+		const topN = Math.max(1, Math.min(32, Math.round(Config.getNum("loraTopN", 8))));
+		const topTags = loraTopTags(lora, topN);
+		const syntax = `<lora:${String(ver.file || lora.file).replace(/\.[^./]+$/, "")}:${strength}>`;
+		let text;
+		if (mode === "path") text = ver.file || lora.file;
+		else if (mode === "a1111") text = syntax;
+		else if (mode === "a1111+trigger") text = `${syntax}, ${trigger}`;
+		else if (mode === "trigger_all") text = [trigger, ...topTags].join(", ");
+		else text = trigger;
+		const caret = this.el.selectionStart;
+		const before = this.el.value.slice(0, caret);
+		let start = caret;
+		const m = before.match(/((?:<)?lora|lo)[:：]([^,;"|{}()\n。！？，、；:：]*)$/i);
+		if (m) {
+			const i = before.length - m[0].length;
+			if (i === 0 || /[,;"|{}()\n。！？，、；：\s]/.test(before[i - 1])) start = i;
+		}
+		const after = this.el.value.slice(caret);
+		const sep = mode === "path" || after.trim().startsWith(",") ? "" : ", ";
+		const ins = text + sep;
+		this.el.selectionStart = start;
+		this.el.selectionEnd = caret;
+		let pasted = true;
+		try {
+			if (!document.execCommand("insertText", false, ins)) pasted = false;
+		} catch (e) {
+			pasted = false;
+		}
+		if (!pasted) this.el.setRangeText(ins, start, caret, "end");
+		this.el.selectionStart = this.el.selectionEnd = start + ins.length;
+		this.el.focus();
+		this.#sync();
+		this.#hide();
+		setTimeout(() => this.#update(), 120);
+	}
+
+	#renderLoraPanel(p, lora, version) {
+		if (_hudOn) return;
+		p.tag = null;
+		p.title.textContent = `${lora.name}  LoRA`;
+		if (p.insert) p.insert.style.display = "none";
+		if (p.gm) { p.gm.replaceChildren(); p.gm.style.display = "none"; }
+		p.summary.style.display = "";
+		p.summary.replaceChildren();
+		const ver = version || { file: lora.file, epoch: lora.epoch };
+		p.summary.append($el("div.dbtags-ac-lora-line", {
+			textContent: `底模：${lora.ckpt || "无匹配底模"}`,
+		}));
+		p.summary.append($el("div.dbtags-ac-lora-line", {
+			textContent: `文件：${ver.file || lora.file}`,
+		}));
+		const chips = [];
+		if (lora.trigger) {
+			chips.push($el("span.dbtags-ac-link.dbtags-ac-lora-chip", {
+				textContent: lora.trigger,
+				title: "点击插入触发词",
+				onclick: (e) => { e.stopPropagation(); this.insertWikiTag(lora.trigger); },
+			}));
+		}
+		for (const row of (lora.top_tags || []).slice(0, Math.max(1, Math.round(Config.getNum("loraTopN", 8))))) {
+			const tag = Array.isArray(row) ? row[0] : String(row);
+			const cnt = Array.isArray(row) ? row[1] : null;
+			if (!tag) continue;
+			if (lora.trigger && normName(tag) === normName(lora.trigger)) continue;
+			chips.push($el("span.dbtags-ac-link.dbtags-ac-lora-chip", {
+				textContent: cnt != null ? `${tag} ${cnt}` : tag,
+				title: "点击插入 tag",
+				onclick: (e) => { e.stopPropagation(); this.insertWikiTag(tag); },
+			}));
+		}
+		if (chips.length) p.summary.append($el("div.dbtags-ac-lora-chips", {}, chips));
+		if ((lora.versions || []).length > 1) {
+			p.summary.append($el("div.dbtags-ac-lora-line", {
+				textContent: "版本：" + (lora.versions || []).map((v) => v.epoch != null ? `e${v.epoch}` : (v.file || "").replace(/^.*\//, "")).join(" · "),
+			}));
+		}
+		p.links.replaceChildren();
+		p.links.style.display = "none";
+		clearTimeout(p._imgTimer);
+		const url = loraPreviewUrl(lora);
+		const pseudo = { name: lora.name, post_count: null };
+		if (url && this.showImage) {
+			p.imgph.style.display = "none";
+			p.img.dataset.largeUrl = url;
+			p.img.onload = () => { p.img.style.display = ""; };
+			p.img.onerror = () => {
+				p.img.style.display = "none";
+				p.imgph.textContent = "预览图加载失败";
+				p.imgph.style.display = "";
+			};
+			p.img.onmouseenter = () => this.#imgHoverIn(pseudo, p.img);
+			p.img.onmouseleave = () => this.#imgHoverOut();
+			p.img.onclick = () => this.#openImageCard(pseudo, p.img);
+			p.img.src = url;
+		} else {
+			p.img.onload = p.img.onerror = null;
+			p.img.onmouseenter = p.img.onmouseleave = p.img.onclick = null;
+			p.img.src = "";
+			p.img.style.display = "none";
+			p.imgph.textContent = "暂无预览图";
+			p.imgph.style.display = "";
+			p.imgph.onclick = null;
+			p.imgph.style.cursor = "default";
+		}
+	}
+
 	#openGroup(short) {
 		const g = getGroup(short);
 		if (!g) {
@@ -2035,6 +2427,16 @@ class DBTagsAutoComplete {
 				// old code preventDefault()ed the newline then #insert() no-op'd ->
 				// the box stayed stuck and Enter did nothing. Here we instead dismiss
 				// the popup and let Enter fall through to insert a real newline.
+				if (e.shiftKey && this.selected && this.selected.lora) {
+					e.preventDefault();
+					const lora = this.selected.lora;
+					if (!this.selected.version && (lora.versions || []).length > 1) {
+						this.#toggleLoraExpand(lora);
+					} else {
+						this.#insertLora(this.selected, "path");
+					}
+					break;
+				}
 				if (!e.ctrlKey) {
 					if (this.selected && this.current.length) {
 						e.preventDefault();
@@ -2107,8 +2509,13 @@ class DBTagsAutoComplete {
 			}
 		}
 		// main panel always follows the selected candidate; nav panels are independent
-		this.#renderPanel(this.mainPanel, item.tag);
-		hudFollow(item.tag, this._highlightTerms);
+		if (item.lora) {
+			this.#renderLoraPanel(this.mainPanel, item.lora, item.version);
+			hudFollowLora(item.lora, item.version);
+		} else {
+			this.#renderPanel(this.mainPanel, item.tag);
+			hudFollow(item.tag, this._highlightTerms);
+		}
 	}
 
 	/* ---- wiki navigation (P14): A = expand panels to the right, B = replace ---- */
@@ -2202,7 +2609,9 @@ class DBTagsAutoComplete {
 		img.onerror = () => this.#closeImageCard();
 		const card = $el("div.dbtags-ac-imgcard", {}, [
 			$el("div.dbtags-ac-imgcard-head", [
-				$el("div.dbtags-ac-imgcard-title", { textContent: `${tag.name}  ${fmtCount(tag.post_count)}` }),
+				$el("div.dbtags-ac-imgcard-title", {
+				textContent: tag.post_count != null ? `${tag.name}  ${fmtCount(tag.post_count)}` : tag.name,
+			}),
 				$el("span.dbtags-ac-imgcard-x", { textContent: "×", onclick: () => this.#closeImageCard() }),
 			]),
 			img,
@@ -2287,6 +2696,7 @@ class DBTagsAutoComplete {
 		if (!this.selected) return;
 		if (this.selected.all) { this.#openAllGroups(); return; }
 		if (this.selected.group) { this.#openGroup(this.selected.group.n); return; }
+		if (this.selected.lora) { this.#insertLora(this.selected); return; }
 		const tag = this.selected.tag;
 		const token = this.#token();
 		const after = this.helper.getAfterCursor();
@@ -2324,6 +2734,18 @@ class DBTagsAutoComplete {
 			return;
 		}
 		this._gq = null;
+		const lq = loraOn() ? this.#loraQuery() : null;
+		this._lq = lq;
+		if (lq) {
+			this._querySeq = (this._querySeq || 0) + 1;
+			clearTimeout(this._bodyTimer);
+			clearTimeout(this._rescueTimer);
+			this._bodyTimer = this._rescueTimer = null;
+			this._bodyPending = false;
+			this._rescuePending = false;
+			this.#renderLoras(lq.rest, lq.syntax);
+			return;
+		}
 		const token = this.#token();
 		if (!token) {
 			this.#hide();
@@ -2617,6 +3039,8 @@ class DBTagsAutoComplete {
 		clearTimeout(this._rescueTimer);
 		this._bodyTimer = this._rescueTimer = null;
 		this._bodyPending = false;
+		this._lq = null;
+		this._loraSeq = (this._loraSeq || 0) + 1;
 		this.#closeImageCard();
 		hudClear();
 		// In HUD (留空窗) mode the window persists after the popup closes, so keep
@@ -2766,6 +3190,21 @@ const SETTING_DEFS = {
 	enabledCats: "0_general,5_meta,4_character,6_copyright",   // CSV of category keys to load; "" = follow catalog.json defaults (通用 + meta). Default = all four since v0.5.1 (user's export); first-run download is heavier (~64MB) by design
 	imgMode: "large",
 	hudImgMode: "large",
+	loraGate: "true",
+	loraInsert: "trigger",
+	loraStrength: 0.8,
+	loraPreview: "true",
+	loraTopN: 8,
+	loraGenPrompt: "{trigger}, masterpiece, best quality, solo, upper body, looking at viewer, simple background",
+	loraGenNeg: "lowres, worst quality, bad anatomy, bad hands, extra digits, watermark, signature",
+	loraGenSize: "832x1216",
+	loraGenSteps: 28,
+	loraGenCfg: 5,
+	loraGenSampler: "euler_ancestral",
+	loraGenScheduler: "normal",
+	loraGenSeed: 12345,
+	loraGenCkpt: "",
+	loraGenLimit: 5,
 	wikiHoverImg: "true",    // v0.4.8: hover preview card shows the tag's sample image
 	wikiHoverImgSize: "large", // small/large
 	wikiHoverText: "false",  // v0.4.8: hover preview card keeps the text excerpt (default off since v0.5.1 - image-only card)
@@ -2990,6 +3429,10 @@ function hudFollow(tag, terms) {
 	if (_hud) _hud.show(tag, terms);
 }
 
+function hudFollowLora(lora, version) {
+	if (_hud) _hud.showLora(lora, version);
+}
+
 /* the completion popup closed WITHOUT typing: drop the preview, keep the
 tabs. A parked ball means the session is still open, so leave it alone. */
 function hudClear() {
@@ -3095,6 +3538,8 @@ function hudSync() {
 class Hud {
 	constructor() {
 		this.preview = null; // live-follow slot: whatever the popup currently highlights
+		this.loraPreview = null; // v0.6.0: live LoRA detail (candidate hover)
+		this.loraVersion = null;
 		this.terms = []; //   ... and its highlight terms (preview-only)
 		this.pins = []; //    tab list: real tag names
 		this.active = null; // "__preview__" or a pinned tag name
@@ -3441,9 +3886,25 @@ class Hud {
 		// any popup activity re-materialises a collapsed (ball) or closed window
 		this.ball.style.display = "none";
 		this.el.style.display = "";
+		this.loraPreview = null;
+		this.loraVersion = null;
 		this.preview = tag;
 		this.terms = terms || [];
 		this.active = "__preview__";
+		this.#renderTabs();
+		this.#renderCurrent();
+	}
+
+	/* v0.6.0: LoRA candidate hover/selection reuses the same HUD frame */
+	showLora(lora, version) {
+		if (!lora) return;
+		this.ball.style.display = "none";
+		this.el.style.display = "";
+		this.preview = null;
+		this.loraPreview = lora;
+		this.loraVersion = version || null;
+		this.terms = [];
+		this.active = "__lora__";
 		this.#renderTabs();
 		this.#renderCurrent();
 	}
@@ -3452,17 +3913,21 @@ class Hud {
 	pinned tabs (the window itself always stays, or stays parked as a ball) */
 	sessionClosed() {
 		this.preview = null;
+		this.loraPreview = null;
+		this.loraVersion = null;
 		this.terms = [];
-		if (this.active !== "__preview__" && !this.pins.includes(this.active)) {
+		if (this.active !== "__preview__" && this.active !== "__lora__"
+			&& !this.pins.includes(this.active)) {
 			this.active = this.pins[0] || null;
 		}
-		if (this.active === "__preview__") this.active = this.pins[0] || null;
+		if (this.active === "__preview__" || this.active === "__lora__") this.active = this.pins[0] || null;
 		this.#syncTabs();
 		this.#renderTabs();
 		this.#renderCurrent();
 	}
 
 	pin() {
+		if (this.active === "__lora__") return;
 		const t = this.#current();
 		if (!t) return;
 		/* fix32: a group sheet card has no .name - pinning there used to push
@@ -3482,6 +3947,8 @@ class Hud {
 	and the destination both become tabs, and the destination is activated */
 	navigate(name) {
 		hideLinkPreview(); // v0.4.8: the old anchor dies in this re-render, drop its preview
+		this.loraPreview = null;
+		this.loraVersion = null;
 		const t = lookupTag(name);
 		if (!t) return;
 		const cur = this.#current();
@@ -3512,6 +3979,8 @@ class Hud {
 	sessionReset() {
 		this.pins = [];
 		this.preview = null;
+		this.loraPreview = null;
+		this.loraVersion = null;
 		this.terms = [];
 		this.active = null;
 		this.#syncTabs();
@@ -3523,6 +3992,8 @@ class Hud {
 	coming #hide/sessionClosed can't drop the live preview) and activating it;
 	any other already-pinned tabs stay put. */
 	keepVisible(name) {
+	this.loraPreview = null;
+	this.loraVersion = null;
 	const t = lookupTag(name);
 	if (!t) return;
 	if (!this.pins.includes(name)) {
@@ -3534,6 +4005,7 @@ class Hud {
 }
 
 	#current() {
+		if (this.active === "__lora__") return null;
 		if (this.active === "__preview__") return this.preview;
 		if (this.active && String(this.active).startsWith("grp:")) {
 			return { grp: true, short: this.active.slice(4) };
@@ -3550,12 +4022,13 @@ class Hud {
 
 	#syncTabs() {
 		Config.set("hud.tabs", this.pins.join("|"));
-		Config.set("hud.tabActive", this.active && this.active !== "__preview__" ? this.active : "");
+		Config.set("hud.tabActive", this.active && this.active !== "__preview__" && this.active !== "__lora__" ? this.active : "");
 	}
 
 	#renderTabs() {
 		this.tabs.replaceChildren();
-		const live = this.preview && this.active === "__preview__";
+		const liveLora = !!(this.loraPreview && this.active === "__lora__");
+		const live = (this.preview && this.active === "__preview__") || liveLora;
 		// browser model: the italic preview chip is the pin entry, so the strip
 		// shows whenever there is anything to pin, even with zero tabs yet
 		if (!this.pins.length && !live) {
@@ -3590,10 +4063,13 @@ class Hud {
 		}
 		if (live) {
 			const pv = $el("span.dbtags-ac-hud-tab.dbtags-ac-hud-tab--preview.dbtags-ac-hud-tab--active", {
-				title: "临时预览（悬停跟随中）——点击此标签即固定为正式标签",
+				title: liveLora ? "LoRA 预览（悬停跟随中）"
+					: "临时预览（悬停跟随中）——点击此标签即固定为正式标签",
 			});
-			pv.append($el("span.dbtags-ac-hud-tab-lbl", { textContent: dispName(this.preview.name) }));
-			pv.onclick = () => this.pin();
+			pv.append($el("span.dbtags-ac-hud-tab-lbl", {
+				textContent: dispName(liveLora ? this.loraPreview.name : this.preview.name),
+			}));
+			pv.onclick = liveLora ? null : () => this.pin();
 			this.tabs.append(pv);
 		}
 		this.#focusActiveTab();
@@ -3683,6 +4159,10 @@ class Hud {
 	}
 
 	#renderCurrent() {
+		if (this.active === "__lora__" && this.loraPreview) {
+			this.#renderLoraCurrent();
+			return;
+		}
 		const tag = this.#current();
 		if (tag && tag.grp) {
 			this.#renderGrpTab(tag.short);
@@ -3746,6 +4226,105 @@ class Hud {
 		} else {
 			this.body.replaceChildren();
 		}
+	}
+
+	#renderLoraCurrent() {
+		const lora = this.loraPreview;
+		if (!lora) return;
+		const version = this.loraVersion || { file: lora.file, epoch: lora.epoch };
+		this.el.classList.remove("dbtags-ac-hud--empty");
+		this.title.textContent = lora.name;
+		this.count.textContent = version && version.epoch != null ? `LoRA · e${version.epoch}` : "LoRA";
+		this.zh.textContent = lora.trigger ? `触发词：${lora.trigger}` : "触发词：无";
+		this.zh.style.display = "";
+		this.gm.replaceChildren();
+		this.gm.style.display = "none";
+		this.#closeImgCard();
+		this._hideImgHint();
+		const my = ++this._imgSeq;
+		const url = loraPreviewUrl(lora);
+		const pseudo = { name: lora.name, post_count: null };
+		this.imgph.onclick = null;
+		this.imgph.style.cursor = "default";
+		if (url && Config.get("hudImg", "true") !== "false") {
+			this.imgph.style.display = "none";
+			this.img.onload = () => {
+				if (my !== this._imgSeq || this.loraPreview !== lora) return;
+				this.img.style.display = "";
+				this.imgph.style.display = "none";
+				this._imgShown = true;
+				this._imgCardTag = pseudo;
+				this.#fitImg();
+				this.syncLayout();
+			};
+			this.img.onerror = () => {
+				if (my !== this._imgSeq) return;
+				this.img.style.display = "none";
+				this.imgph.textContent = "预览图加载失败";
+				this.imgph.style.display = "";
+				this._imgShown = false;
+				this.syncLayout();
+			};
+			this.img.onmouseenter = () => this.#imgHoverIn();
+			this.img.onmouseleave = () => this.#imgHoverOut();
+			this.img.onclick = () => this.#openImgCard();
+			this.img.dataset.largeUrl = url;
+			this.img.classList.remove("dbtags-ac-hud-img--thumb");
+			this.img.style.display = "none";
+			this.img.src = url;
+			this._imgShown = true;
+			this._imgCardTag = pseudo;
+		} else {
+			this.img.onload = this.img.onerror = null;
+			this.img.onmouseenter = this.img.onmouseleave = this.img.onclick = null;
+			this.img.src = "";
+			this.img.style.display = "none";
+			this.imgph.textContent = "暂无预览图";
+			this.imgph.style.display = "";
+			this._imgShown = false;
+		}
+		this.syncLayout();
+		if (Config.get("hudWiki", "true") !== "false") {
+			this.body.replaceChildren();
+			this.#renderLoraBody(lora, version);
+		} else {
+			this.body.replaceChildren();
+		}
+	}
+
+	#renderLoraBody(lora, version) {
+		const box = $el("div.dbtags-ac-lora-detail");
+		const addLine = (k, v) => box.append($el("div.dbtags-ac-lora-line", {}, [
+			$el("span.dbtags-ac-lora-k", { textContent: k }),
+			document.createTextNode(v || ""),
+		]));
+		addLine("底模", lora.ckpt || "无匹配底模");
+		addLine("文件", (version && version.file) || lora.file || "");
+		const topN = Math.max(1, Math.min(32, Math.round(Config.getNum("loraTopN", 8))));
+		const chips = [];
+		if (lora.trigger) {
+			chips.push($el("span.dbtags-ac-link.dbtags-ac-lora-chip", {
+				textContent: lora.trigger,
+				title: "点击插入触发词",
+				onclick: (e) => { e.stopPropagation(); hudInsertTag(lora.trigger); },
+			}));
+		}
+		for (const row of (lora.top_tags || []).slice(0, topN)) {
+			const tag = Array.isArray(row) ? row[0] : String(row);
+			const cnt = Array.isArray(row) ? row[1] : null;
+			if (!tag) continue;
+			if (lora.trigger && normName(tag) === normName(lora.trigger)) continue;
+			chips.push($el("span.dbtags-ac-link.dbtags-ac-lora-chip", {
+				textContent: cnt != null ? `${tag} ${cnt}` : tag,
+				title: "点击插入 tag",
+				onclick: (e) => { e.stopPropagation(); hudInsertTag(tag); },
+			}));
+		}
+		if (chips.length) box.append($el("div.dbtags-ac-lora-chips", {}, chips));
+		if ((lora.versions || []).length > 1) {
+			addLine("版本", (lora.versions || []).map((v) => v.epoch != null ? `e${v.epoch}` : (v.file || "").replace(/^.*\//, "")).join(" · "));
+		}
+		this.body.append(box);
 	}
 
 	destroy() {
@@ -4007,7 +4586,9 @@ class Hud {
 		big.onerror = () => this.#closeImgCard();
 		const card = $el("div.dbtags-ac-imgcard", {}, [
 			$el("div.dbtags-ac-imgcard-head", [
-				$el("div.dbtags-ac-imgcard-title", { textContent: `${tag.name}  ${fmtCount(tag.post_count)}` }),
+				$el("div.dbtags-ac-imgcard-title", {
+				textContent: tag.post_count != null ? `${tag.name}  ${fmtCount(tag.post_count)}` : tag.name,
+			}),
 				$el("span.dbtags-ac-imgcard-x", { textContent: "×", onclick: () => this.#closeImgCard() }),
 			]),
 			big,
@@ -4490,6 +5071,15 @@ const HELP = {
 	wikiHoverText: "悬停预览卡里正文摘要文字的开关；预览图与摘要都关时，卡只留标题与计数一行。",
 	wikiHover: "悬停预览的总开关：关＝悬停链接不再弹预览卡，只保留系统自带的名称小提示。",
 	hudImgPrior: "图片优先：开＝图铺满窗口、文字下移；关＝文字优先，图小、正文多。",
+	loraGate: "输入 lora:/lo:/LoRA： 打开 LoRA 候选；<lora: 开头进入 <lora:路径:强度> 语法模式。",
+	loraInsert: "Enter 插入内容：触发词（原生提示词有效）；触发词+前 N tag；<lora:...> 语法（需 wildcard 解析节点）；两者。Shift+Enter 插入相对路径给 LoraLoader。",
+	loraStrength: "预览生成和 <lora:...:强度> 插入使用的默认强度。",
+	loraTopN: "读取 ss_tag_frequency 里出现次数最多的前 N 个 tag，用于详情展示、trigger_all 和 {top_tags}。",
+	loraGenPrompt: "预览图正向提示词模板；{trigger}=主触发词，{top_tags}=前 N 高频 tag。",
+	loraGenNeg: "预览图负向提示词。",
+	loraGenSize: "预览图分辨率；OOM 时自动降档。",
+	loraGenCkpt: "留空＝按 LoRA 元数据 ss_sd_model_name 自动匹配底模。",
+	loraGenLimit: "点一次「生成缺失预览」最多生成几张；0=全部。",
 	fontFamily: "整个界面（候选列表、面板、悬浮窗与本设置窗）使用的字体；选「默认」即用系统 sans-serif。",
 };
 
@@ -4702,10 +5292,37 @@ class Styler {
 		]);
 		inp.oninput = () => {
 			const v = parseInt(inp.value, 10);
-			if (!Number.isFinite(v) || v < (key === "minPost" ? 0 : 1)) return;
+			const min = (key === "minPost" || key === "loraGenLimit" || key === "loraGenSeed") ? 0 : 1;
+			if (!Number.isFinite(v) || v < min) return;
 			this.#set(key, v);
 		};
 		return row;
+	}
+
+	#textRow(label, key, dflt, hint) {
+		const inp = $el("input.dbtags-ac-lora-input", { type: "text" });
+		inp.value = Config.get(key, dflt);
+		inp.onchange = () => this.#set(key, inp.value);
+		return $el("div.dbtags-ac-styler-row", {}, [
+			this.#lab(label, key, hint),
+			inp,
+		]);
+	}
+
+	#floatRow(label, key, dflt, min, max, step, hint) {
+		const inp = $el("input.dbtags-ac-styler-num.dbtags-ac-lora-num", {
+			type: "number", step: String(step),
+		});
+		inp.value = String(Config.getNum(key, dflt));
+		inp.onchange = () => {
+			const v = parseFloat(inp.value);
+			if (!Number.isFinite(v)) return;
+			this.#set(key, Math.max(min, Math.min(max, v)));
+		};
+		return $el("div.dbtags-ac-styler-row", {}, [
+			this.#lab(label, key, hint),
+			inp,
+		]);
 	}
 
 	#numSliderRow(label, key, min, max, dflt, suffix) {
@@ -5080,6 +5697,7 @@ class Styler {
 			// v0.4.8: prose-silence threshold (user wording 超出字符数后关闭匹配)
 			this.#comboRow("超出字符数后关闭匹配", "quietLen", [["0", "关"], ["6", "6 字符"], ["8", "8 字符"], ["10", "10 字符"], ["12", "12 字符"], ["16", "16 字符"], ["24", "24 字符"]], "10"),
 			this.#boolRow("逻辑检索", "logicGate", "true", "输入 sc:/search:/搜:（全角冒号也认）进入布尔查询：and=且（相邻也默认且）, or=或, not=排除其后的词; 词尾星=前缀锚定（neck*）、词首星=后缀锚定（*neck）。只在 sc: 开头生效；朝已收录 tag 打的字面会自动走正常检索。"),
+			this.#boolRow("LoRA 补全（lora: 前缀）", "loraGate", "true", "输入 lora:/lo:/LoRA： 打开 LoRA 候选；<lora: 开头进入 <lora:路径:强度> 语法模式。"),
 			this.#boolRow("仅 prompt 框启用兜底", "focusOnlyPrompt", "false", "严格模式：只给原生 prompt 组件保留联想，其它多行文本框（自建 prompt、注释、画布小框）一律不启用。代价：少数不走原生构造的第三方 prompt 框会失去联想。"),
 			this.#boolRow("插入去下划线", "insNoUnder", "true", "插入时 cat_ears → cat ears"),
 			this.#boolRow("列表去下划线", "showNoUnder", "false", "仅显示层：候选列表与面板标题用空格，插入和匹配仍用下划线"),
@@ -5223,6 +5841,7 @@ class Styler {
 		syncCarrier();
 		this.#fetchCard();
 		this.#imgpackCard();
+		this.#loraCard();
 		const gDanger = this.#group("重置");
 		gDanger.append($el("button.dbtags-ac-styler-reset", {
 			textContent: "全部设置恢复默认（含自定义配色）",
@@ -5688,6 +6307,298 @@ class Styler {
 	/* v0.5.3: detail-page missing-image fetch. The trigger choice lives here:
 	   auto = request as soon as the detail panel has no image; click = show a
 	   placeholder and wait for the user to click it. */
+	/* v0.6.0 LoRA manager card: stats, scan/rescan, small-batch preview
+	   generation (default limit 5), parameter settings and a preview list. */
+	#loraCard() {
+		const g = this.#group("LoRA 资产库");
+		const hint = $el("div.dbtags-ac-styler-hint", { textContent: "正在扫描 LoRA…" });
+		const stats = $el("div.dbtags-ac-ip-stats", { textContent: "" });
+		const status = $el("div.dbtags-ac-lora-status", { textContent: "" });
+		const list = $el("div.dbtags-ac-lora-list");
+		const btnRescan = $el("button.dbtags-ac-ip-chip.dl", {
+			type: "button", textContent: "重新扫描",
+			title: "强制重扫 models/loras 的 safetensors 头",
+		});
+		const btnGen = $el("button.dbtags-ac-ip-chip.dl", {
+			type: "button", textContent: "生成缺失预览",
+			title: "按「本次生成上限」生成缺失预览图；只在 ComfyUI 队列空闲时跑，结束自动卸载显存",
+		});
+		const btnCancel = $el("button.dbtags-ac-ip-chip.miss.dl", {
+			type: "button", textContent: "取消生成",
+			title: "只停后续投递，当前这张跑完后卸载显存",
+		});
+		btnCancel.style.display = "none";
+		const rowBtns = $el("div.dbtags-ac-styler-row", {}, [btnRescan, btnGen, btnCancel]);
+		g.append(hint, stats, rowBtns, status, list);
+
+		g.append(
+			this.#comboRow("插入内容", "loraInsert", [
+				["trigger", "触发词"],
+				["trigger_all", "触发词 + 前 N tag"],
+				["a1111", "<lora:...>"],
+				["a1111+trigger", "<lora:...> + 触发词"],
+			], "trigger"),
+			this.#floatRow("LoRA 强度", "loraStrength", 0.8, 0, 2, 0.05),
+			this.#numRow("高频 tag 数 N", "loraTopN", 8),
+			this.#boolRow("候选显示预览缩略图", "loraPreview", "true"),
+			this.#numRow("本次生成上限(0=全部)", "loraGenLimit", 5),
+		);
+
+		const samplerSel = $el("select");
+		const schedulerSel = $el("select");
+		const ckptSel = $el("select");
+		const fillSel = (sel, values, cur, autoLabel) => {
+			sel.replaceChildren();
+			if (autoLabel) sel.append($el("option", { value: "", textContent: autoLabel }));
+			for (const v of values) sel.append($el("option", { value: v, textContent: v }));
+			if (cur && !values.includes(cur)) sel.append($el("option", { value: cur, textContent: cur + "（当前）" }));
+			sel.value = cur || "";
+		};
+		const curSampler = Config.get("loraGenSampler", "euler_ancestral");
+		const curScheduler = Config.get("loraGenScheduler", "normal");
+		const curCkpt = Config.get("loraGenCkpt", "");
+		fillSel(samplerSel, LORA_FALLBACK_OPTIONS.samplers, curSampler);
+		fillSel(schedulerSel, LORA_FALLBACK_OPTIONS.schedulers, curScheduler);
+		fillSel(ckptSel, [], curCkpt, "自动（按 ss_sd_model_name 映射）");
+		samplerSel.onchange = () => this.#set("loraGenSampler", samplerSel.value);
+		schedulerSel.onchange = () => this.#set("loraGenScheduler", schedulerSel.value);
+		ckptSel.onchange = () => this.#set("loraGenCkpt", ckptSel.value);
+		void ensureLoraOptions().then((opts) => {
+			if (!g.isConnected) return;
+			fillSel(samplerSel, opts.samplers || LORA_FALLBACK_OPTIONS.samplers,
+				Config.get("loraGenSampler", "euler_ancestral"));
+			fillSel(schedulerSel, opts.schedulers || LORA_FALLBACK_OPTIONS.schedulers,
+				Config.get("loraGenScheduler", "normal"));
+			fillSel(ckptSel, opts.checkpoints || [], Config.get("loraGenCkpt", ""),
+				"自动（按 ss_sd_model_name 映射）");
+		});
+		g.append(this.#foldRow("预览图生成设置", [
+			this.#textRow("正向提示词", "loraGenPrompt",
+				"{trigger}, masterpiece, best quality, solo, upper body, looking at viewer, simple background",
+				"占位符：{trigger}=主触发词，{top_tags}=前 N 高频 tag"),
+			this.#textRow("负向提示词", "loraGenNeg",
+				"lowres, worst quality, bad anatomy, bad hands, extra digits, watermark, signature"),
+			this.#comboRow("尺寸", "loraGenSize", loraSizePresets(), "832x1216"),
+			this.#numRow("步数", "loraGenSteps", 28),
+			this.#floatRow("CFG", "loraGenCfg", 5, 0.1, 30, 0.1),
+			$el("div.dbtags-ac-styler-row", {}, [this.#lab("采样器", "loraGenSampler"), samplerSel]),
+			$el("div.dbtags-ac-styler-row", {}, [this.#lab("调度器", "loraGenScheduler"), schedulerSel]),
+			this.#numRow("种子", "loraGenSeed", 12345),
+			$el("div.dbtags-ac-styler-row", {}, [this.#lab("底模", "loraGenCkpt"), ckptSel]),
+		]));
+
+		const renderList = (items) => {
+			list.replaceChildren();
+			if (!items.length) {
+				list.append($el("div.dbtags-ac-lora-empty", { textContent: "models/loras 里没有 LoRA" }));
+				return;
+			}
+			for (const it of items) {
+				const card = $el("div.dbtags-ac-lora-card");
+				const thumb = it.preview
+					? $el("img.dbtags-ac-lora-card-img", { src: loraPreviewUrl(it), loading: "lazy", alt: "" })
+					: $el("span.dbtags-ac-lora-card-img.dbtags-ac-lora-card-img--ph", {
+						textContent: (it.name || "?").slice(0, 1).toUpperCase(),
+					});
+				if (it.preview) {
+					thumb.style.cursor = "zoom-in";
+					thumb.onclick = () => showLoraPreviewCard(it);
+				}
+				const meta = [
+					it.trigger || "无触发词",
+					it.epoch != null ? `e${it.epoch}` : "",
+					(it.versions || []).length > 1 ? `×${(it.versions || []).length}` : "",
+					it.preview ? "" : "无预览",
+				].filter(Boolean).join(" · ");
+				const info = $el("div.dbtags-ac-lora-card-info", {}, [
+					$el("div.dbtags-ac-lora-card-name", { textContent: it.name, title: it.file }),
+					$el("div.dbtags-ac-lora-card-sub", { textContent: meta }),
+					$el("div.dbtags-ac-lora-card-sub", { textContent: loraTopTags(it, 3).join(" ") }),
+				]);
+				const actions = $el("div.dbtags-ac-lora-card-actions");
+				const bTrig = $el("button.dbtags-ac-ip-chip.dl", {
+					type: "button", textContent: "+ 触发词",
+					title: "插入到最近活动的提示词框（无活动输入框时复制）",
+				});
+				bTrig.onclick = () => insertTextOrCopy(it.trigger || it.name);
+				const bPath = $el("button.dbtags-ac-ip-chip.dl", {
+					type: "button", textContent: "复制路径", title: it.file,
+				});
+				bPath.onclick = () => copyText(it.file);
+				actions.append(bTrig, bPath);
+				if (!it.preview) {
+					const bGen = $el("button.dbtags-ac-ip-chip.miss.dl", {
+						type: "button", textContent: "生成预览",
+					});
+					bGen.disabled = !it.ckpt && !Config.get("loraGenCkpt", "");
+					bGen.title = bGen.disabled
+						? "无匹配底模，先在生成设置里选底模"
+						: "只生成这一个（1 张）";
+					bGen.onclick = () => void startGen({ items: [it.file], limit: 1, force: false });
+					actions.append(bGen);
+				}
+				card.append(thumb, info, actions);
+				list.append(card);
+			}
+		};
+
+		const refresh = async (rescan = false) => {
+			hint.textContent = "正在扫描 LoRA…";
+			try {
+				const items = await reloadLoras(rescan);
+				if (!g.isConnected) return;
+				const files = new Set();
+				for (const it of items) for (const f of (it.files || [it.file])) files.add(f);
+				const multi = items.filter((it) => (it.versions || []).length > 1).length;
+				const withPrev = items.filter((it) => it.preview).length;
+				const noCkpt = items.filter((it) => !it.ckpt).length;
+				hint.textContent = `已扫描 ${items.length} 组（${multi} 组多版本）· 预览 ${withPrev}/${items.length}`;
+				stats.textContent = `文件 ${files.size} · 无匹配底模 ${noCkpt}`
+					+ (noCkpt ? "（可在生成设置里选缺省底模）" : "");
+				renderList(items);
+			} catch (e) {
+				if (!g.isConnected) return;
+				hint.textContent = "LoRA 服务不可用：请更新后端并重启 ComfyUI";
+				stats.textContent = "";
+				list.replaceChildren();
+			}
+		};
+
+		const buildParams = () => {
+			const size = Config.get("loraGenSize", "832x1216") || "832x1216";
+			const m = /^(\d+)x(\d+)$/.exec(size);
+			return {
+				prompt: Config.get("loraGenPrompt", "{trigger}, masterpiece, best quality, solo, upper body, looking at viewer, simple background"),
+				negative: Config.get("loraGenNeg", "lowres, worst quality, bad anatomy, bad hands, extra digits, watermark, signature"),
+				width: m ? parseInt(m[1], 10) : 832,
+				height: m ? parseInt(m[2], 10) : 1216,
+				steps: Math.max(1, Math.round(Config.getNum("loraGenSteps", 28))),
+				cfg: Config.getNum("loraGenCfg", 5),
+				sampler: Config.get("loraGenSampler", "euler_ancestral"),
+				scheduler: Config.get("loraGenScheduler", "normal"),
+				seed: Math.max(0, Math.round(Config.getNum("loraGenSeed", 12345))),
+				strength: Config.getNum("loraStrength", 0.8),
+				top_n: Math.max(1, Math.round(Config.getNum("loraTopN", 8))),
+				ckpt: Config.get("loraGenCkpt", ""),
+			};
+		};
+
+		let pollTimer = null;
+		const stopPoll = () => {
+			if (pollTimer) clearTimeout(pollTimer);
+			pollTimer = null;
+		};
+		const showJob = (j) => {
+			if (!j) return;
+			if (j.state === "queued" || j.state === "running") {
+				btnCancel.style.display = "";
+				const total = j.total || 0;
+				const done = j.done || 0;
+				const elapsed = j.elapsed || 0;
+				let txt = j.waiting_for_queue
+					? "等待用户队列空闲…"
+					: (j.current_name ? `正在生成 ${j.index}/${total}：${j.current_name}` : `排队中 ${done}/${total}`);
+				txt += ` · 已用 ${Math.round(elapsed)}s`;
+				if (!j.waiting_for_queue && done > 0 && elapsed > 0) {
+					const remain = Math.max(0, Math.round((elapsed / done) * (total - done)));
+					txt += ` · 预计剩余 ${remain}s`;
+				}
+				if (j.skipped) txt += ` · 跳过 ${j.skipped}`;
+				status.textContent = txt;
+				return;
+			}
+			btnCancel.style.display = "none";
+			if (j.state === "done") {
+				status.textContent = `完成 ${j.done}/${j.total} 张`
+					+ (j.skipped ? ` · 跳过 ${j.skipped}` : "")
+					+ (j.unloaded ? " · 已卸载显存" : "")
+					+ (j.last_error ? ` · 最近错误：${j.last_error}` : "");
+			} else if (j.state === "cancelled") {
+				status.textContent = `已取消 · 完成 ${j.done}/${j.total} 张`
+					+ (j.unloaded ? " · 已卸载显存" : "");
+			} else if (j.state === "error") {
+				status.textContent = `失败：${j.last_error || "未知错误"}`
+					+ (j.unloaded ? " · 已卸载显存" : "");
+			} else {
+				status.textContent = "";
+			}
+		};
+		const poll = async () => {
+			if (!g.isConnected) { stopPoll(); return; }
+			try {
+				const r = await fetch("/dbtags/lora/gen", { cache: "no-store" });
+				if (!r.ok) throw new Error("gen status");
+				const j = await r.json();
+				if (!g.isConnected) return;
+				showJob(j);
+				if (j.state === "queued" || j.state === "running") {
+					pollTimer = setTimeout(poll, 800);
+					return;
+				}
+				stopPoll();
+				void refresh(false);
+			} catch (e) {
+				if (g.isConnected) status.textContent = "无法读取生成进度";
+			}
+		};
+		const startGen = async (opts = {}) => {
+			stopPoll();
+			try {
+				const body = {
+					limit: opts.limit != null ? opts.limit : Math.max(0, Math.round(Config.getNum("loraGenLimit", 5))),
+					params: buildParams(),
+					force: !!opts.force,
+				};
+				if (opts.items) body.items = opts.items;
+				const r = await fetch("/dbtags/lora/gen", {
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					body: JSON.stringify(body),
+				});
+				const j = await r.json().catch(() => ({}));
+				if (!r.ok) {
+					if (j.job) showJob(j.job);
+					else status.textContent = j.error === "no_targets"
+						? `没有可生成的目标（跳过 ${j.skipped || 0}：已有预览或无匹配底模）`
+						: `无法开始：${j.error || "HTTP " + r.status}`;
+					return;
+				}
+				showJob(j.job);
+				pollTimer = setTimeout(poll, 600);
+			} catch (e) {
+				status.textContent = "无法连接 LoRA 生成服务";
+			}
+		};
+		btnRescan.onclick = () => { status.textContent = ""; void refresh(true); };
+		btnGen.onclick = () => void startGen();
+		btnCancel.onclick = async () => {
+			try {
+				const r = await fetch("/dbtags/lora/gen/cancel", {
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					body: "{}",
+				});
+				if (r.ok) status.textContent = "正在取消（当前这张跑完后停止并卸载显存）…";
+				else status.textContent = "当前没有进行中的生成";
+			} catch (e) {
+				status.textContent = "取消失败";
+			}
+		};
+		void refresh(false);
+		void fetch("/dbtags/lora/gen", { cache: "no-store" })
+			.then((r) => r.ok ? r.json() : null)
+			.then((j) => {
+				if (!g.isConnected || !j) return;
+				if (j.state === "queued" || j.state === "running") {
+					showJob(j);
+					pollTimer = setTimeout(poll, 600);
+				} else if (j.state === "done" || j.state === "cancelled" || j.state === "error") {
+					showJob(j);
+				}
+			})
+			.catch(() => {});
+	}
+
 	#fetchCard() {
 		const g = this.#group("预览图补全");
 		g.append(this.#boolRow("启用联网补图", "fetchImg", "true",

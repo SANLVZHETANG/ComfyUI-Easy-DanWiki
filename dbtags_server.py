@@ -33,8 +33,10 @@ import mimetypes
 import os
 import re
 import shutil
+import struct
 import subprocess
 import time
+import uuid
 import urllib.parse
 import zipfile
 
@@ -1333,6 +1335,1072 @@ async def test_img_fetch(request):
         return web.json_response({"ok": False, "error": str(e), "ms": ms,
                                   "proxy": proxy}, status=502,
                                  headers=_NO_STORE)
+
+
+# ================= v0.6.0 LoRA manager (MVP) =================
+# Read-only scan of models/loras (safetensors headers only), trigger words from
+# ss_tag_frequency, epoch grouping, native <name>.preview.png previews, and an
+# optional small-batch preview generator driven through ComfyUI's own queue.
+
+LORA_PREVIEW_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif")
+LORA_DEFAULT_PROMPT = ("{trigger}, masterpiece, best quality, solo, upper body, "
+                       "looking at viewer, simple background")
+LORA_DEFAULT_NEG = ("lowres, worst quality, bad anatomy, bad hands, extra digits, "
+                    "watermark, signature")
+LORA_DEFAULT_PARAMS = {
+    "prompt": LORA_DEFAULT_PROMPT,
+    "negative": LORA_DEFAULT_NEG,
+    "width": 832,
+    "height": 1216,
+    "steps": 28,
+    "cfg": 5.0,
+    "sampler": "euler_ancestral",
+    "scheduler": "normal",
+    "seed": 12345,
+    "strength": 0.8,
+    "top_n": 8,
+    "ckpt": "",
+}
+LORA_FALLBACK_SAMPLERS = [
+    "euler", "euler_ancestral", "heun", "dpm_2", "dpm_2_ancestral",
+    "dpmpp_2m", "dpmpp_2m_sde", "dpmpp_sde", "dpmpp_3m_sde", "ddim",
+    "uni_pc", "lms",
+]
+LORA_FALLBACK_SCHEDULERS = [
+    "normal", "karras", "exponential", "sgm_uniform", "simple",
+    "ddim_uniform", "beta",
+]
+
+GENERIC_TRIGGER_TAGS = {
+    "1girl", "1boy", "solo", "blush", "loli", "breasts", "highres",
+    "absurdres", "uncensored", "long hair", "short hair", "looking at viewer",
+    "open mouth", "closed mouth", "smile", "nude", "completely nude", "navel",
+    "nipples", "pussy", "penis", "hetero", "sex", "chibi inset",
+    "simple background", "white background", "from side", "from behind",
+    "dutch angle", "full body", "cowboy shot", "upper body", "indoors",
+    "outdoors", "standing", "sitting", "lying on back", "solo focus",
+    "spread legs", "looking back", "no humans", "film grain",
+}
+
+
+def _lora_norm(s):
+    return re.sub(r"\s+", "", str(s or "").replace("/", "").replace("\\", "")
+                  .replace("_", " ")).lower()
+
+
+GENERIC_TRIGGER_NORM = {_lora_norm(x) for x in GENERIC_TRIGGER_TAGS}
+
+
+def _lora_cache_dir():
+    return os.path.join(BASE, "lora_cache")
+
+
+def _lora_preview_dir():
+    return os.path.join(_lora_cache_dir(), "preview")
+
+
+def _lora_index_file():
+    return os.path.join(_lora_cache_dir(), "loras.json")
+
+
+def _is_within_path(path, base):
+    try:
+        p = os.path.abspath(path)
+        b = os.path.abspath(base)
+        return p == b or p.startswith(b + os.sep)
+    except Exception:
+        return False
+
+
+def _safe_lora_rel(rel):
+    rel = str(rel or "").replace("\\", "/").strip()
+    if not rel or rel.startswith("/") or ":" in rel or "\x00" in rel:
+        return None
+    parts = [x for x in rel.split("/") if x]
+    if not parts or any(x in (".", "..") for x in parts):
+        return None
+    return "/".join(parts)
+
+
+def _lora_roots():
+    try:
+        import folder_paths
+        roots = folder_paths.get_folder_paths("loras") or []
+        return [os.path.abspath(r) for r in roots if os.path.isdir(r)]
+    except Exception:
+        return []
+
+
+def _lora_checkpoints():
+    try:
+        import folder_paths
+        return list(folder_paths.get_filename_list("checkpoints") or [])
+    except Exception:
+        return []
+
+
+def _lora_supported_exts():
+    try:
+        import folder_paths
+        exts = getattr(folder_paths, "supported_pt_extensions", None)
+        if exts:
+            return {str(e).lower() for e in exts}
+    except Exception:
+        pass
+    return {".safetensors", ".ckpt", ".pt", ".pt2", ".bin", ".pth", ".pkl", ".sft"}
+
+
+def _lora_locate(rel):
+    rel = _safe_lora_rel(rel)
+    if not rel:
+        return None, None
+    for root in _lora_roots():
+        abs_path = os.path.abspath(os.path.join(root, rel.replace("/", os.sep)))
+        if _is_within_path(abs_path, root) and os.path.isfile(abs_path):
+            return abs_path, root
+    return None, None
+
+
+def _read_safetensors_meta(path):
+    raw = None
+    try:
+        from comfy.utils import safetensors_header
+        raw = safetensors_header(path, max_size=8 * 1024 * 1024)
+    except Exception:
+        try:
+            with open(path, "rb") as f:
+                h = f.read(8)
+                if len(h) != 8:
+                    return {}
+                n = struct.unpack("<Q", h)[0]
+                if n > 8 * 1024 * 1024:
+                    return {}
+                raw = f.read(n)
+        except OSError:
+            return {}
+    if not raw:
+        return {}
+    try:
+        obj = json.loads(raw)
+    except Exception:
+        return {}
+    meta = obj.get("__metadata__") if isinstance(obj, dict) else None
+    return meta if isinstance(meta, dict) else {}
+
+
+def _json_maybe(v):
+    if isinstance(v, str):
+        try:
+            return json.loads(v)
+        except Exception:
+            return None
+    return v
+
+
+def _to_int(v):
+    try:
+        if v is None or v == "":
+            return None
+        return int(float(v))
+    except (TypeError, ValueError):
+        return None
+
+
+def _lora_tagfreq(meta):
+    tf = _json_maybe(meta.get("ss_tag_frequency"))
+    if not isinstance(tf, dict):
+        return {}, None, 1
+    dirs = _json_maybe(meta.get("ss_dataset_dirs"))
+    if not isinstance(dirs, dict):
+        dirs = {}
+
+    def img_count(d):
+        info = dirs.get(d) if isinstance(dirs.get(d), dict) else {}
+        c = _to_int(info.get("img_count"))
+        if not c:
+            sub = tf.get(d)
+            if isinstance(sub, dict):
+                vals = []
+                for v in sub.values():
+                    iv = _to_int(v)
+                    if iv:
+                        vals.append(iv)
+                c = max(vals) if vals else 0
+        return c or 1
+
+    names = [d for d in tf.keys() if isinstance(tf.get(d), dict)]
+    nonreg = [d for d in names if not re.search(r"(^|_)reg", str(d), re.I)]
+    pool = nonreg or names
+    if not pool:
+        return {}, None, 1
+
+    def dir_key(d):
+        info = dirs.get(d) if isinstance(dirs.get(d), dict) else {}
+        return (img_count(d), _to_int(info.get("n_repeats")) or 0)
+
+    main_dir = max(pool, key=dir_key)
+    sub = tf.get(main_dir) or {}
+    clean = {}
+    for k, v in sub.items():
+        c = _to_int(v)
+        if c and c > 0:
+            clean[str(k)] = c
+    return clean, main_dir, img_count(main_dir)
+
+
+def _trigger_score(tok, dir_name, stem, folder):
+    s = 0.0
+    n = _lora_norm(tok)
+    nd = _lora_norm(dir_name)
+    ns = _lora_norm(stem)
+    nf = _lora_norm(folder)
+    if n and n == nd:
+        s += 10
+    if n and n == ns:
+        s += 10
+    if n and ns and (n in ns or ns in n):
+        s += 5
+    if n.startswith("i") and ns and n[1:] in ns:
+        s += 5
+    if n and nf and (n in nf or nf in n):
+        s += 4
+    if "(" in str(tok):
+        s += 4
+    if len(str(tok).split()) > 1:
+        s += 1.5
+    if n.isdigit() or len(n) < 2:
+        s -= 6
+    return s
+
+
+def _pick_trigger(meta, stem, folder):
+    tags, main_dir, img_count = _lora_tagfreq(meta)
+    if not tags:
+        return "", [], "none", 0.0, []
+    top_tags = sorted(tags.items(), key=lambda kv: (-kv[1], kv[0]))[:32]
+    top_out = [[k, c, round(min(1.0, c / float(img_count or 1)), 3)]
+               for k, c in top_tags]
+    full = [k for k, c in tags.items() if c >= img_count]
+    penalty = 0.0
+    if not full:
+        full = [k for k, _ in sorted(tags.items(),
+                                     key=lambda kv: (-kv[1], kv[0]))[:20]]
+        penalty = -3.0
+    pool = [t for t in full if _lora_norm(t) not in GENERIC_TRIGGER_NORM]
+    if not pool:
+        pool = full
+        penalty -= 3.0
+    dir_name = re.sub(r"^\d+_", "", str(main_dir or ""))
+    scored = []
+    for t in pool:
+        sc = _trigger_score(t, dir_name, stem, folder) + penalty
+        scored.append((sc, tags.get(t, 0), t))
+    scored.sort(key=lambda x: (-x[0], -x[1], x[2]))
+    if not scored:
+        return "", [], "none", 0.0, top_out
+    primary = scored[0][2]
+    triggers = []
+    for _sc, _c, t in scored:
+        if t not in triggers:
+            triggers.append(t)
+        if len(triggers) >= 6:
+            break
+    return primary, triggers, "tagfreq", round(scored[0][0], 2), top_out
+
+
+def _norm_model_name(s):
+    base = os.path.splitext(os.path.basename(str(s or "")))[0]
+    return re.sub(r"[^a-z0-9]", "", base.lower())
+
+
+LORA_CKPT_ALIASES = {
+    "noobaixlnaixlvpred10version": "anoobaixlvpredv10",
+    "noobaixlnaixlepsilonpred11version": "noobaixlv11",
+}
+
+
+def _resolve_lora_ckpt(sd_model, ckpts):
+    if not ckpts:
+        return None, None
+    norm_map = {}
+    for c in ckpts:
+        norm_map.setdefault(_norm_model_name(c), c)
+    target = _norm_model_name(sd_model)
+    if target:
+        if target in norm_map:
+            return norm_map[target], "ss_sd_model_name"
+        alias = LORA_CKPT_ALIASES.get(target)
+        if alias and alias in norm_map:
+            return norm_map[alias], "alias"
+        matches = sorted((len(n), n) for n in norm_map
+                         if target and n and (target in n or n in target))
+        if matches:
+            return norm_map[matches[0][1]], "ss_sd_model_name"
+    return None, None
+
+
+def _lora_base_name(stem):
+    s = re.sub(r"[-_ ]?(?:epoch|ep|step)[-_ ]?\d+$", "", stem, flags=re.I)
+    s = re.sub(r"-\d{3,6}$", "", s)
+    s = re.sub(r"-\d+$", "", s).strip()
+    return s or stem
+
+
+def _lora_suffix_num(stem):
+    m = re.search(r"-(\d+)$", stem)
+    return int(m.group(1)) if m else -1
+
+
+def _lora_find_native_preview(abs_file):
+    base = os.path.splitext(abs_file)[0]
+    for ext in LORA_PREVIEW_EXTS:
+        p = base + ".preview" + ext
+        if os.path.isfile(p):
+            return p
+    for ext in LORA_PREVIEW_EXTS:
+        p = base + ext
+        if os.path.isfile(p):
+            return p
+    return None
+
+
+def _lora_cache_preview_path(rel):
+    h = hashlib.sha1(str(rel).encode("utf-8")).hexdigest()
+    return os.path.join(_lora_preview_dir(), h + ".png")
+
+
+def _lora_find_preview(abs_file, rel):
+    p = _lora_find_native_preview(abs_file)
+    if p:
+        return p, "native"
+    p = _lora_cache_preview_path(rel)
+    if os.path.isfile(p):
+        return p, "cache"
+    return None, None
+
+
+def _parse_lora_file(abs_path, root, rel_dir, filename):
+    stem = os.path.splitext(filename)[0]
+    meta = {}
+    if filename.lower().endswith(".safetensors"):
+        meta = _read_safetensors_meta(abs_path)
+    epoch = _to_int(meta.get("ss_epoch"))
+    steps = _to_int(meta.get("ss_steps"))
+    max_steps = _to_int(meta.get("ss_max_train_steps"))
+    base = str(meta.get("ss_base_model_version") or "")
+    arch = str(meta.get("modelspec.architecture") or "")
+    sd_model = str(meta.get("ss_sd_model_name") or "")
+    parent = rel_dir.split("/")[-1] if rel_dir else os.path.basename(root)
+    trigger, triggers, tsrc, tscore, top_tags = _pick_trigger(meta, stem, parent)
+    ckpt, ckpt_src = _resolve_lora_ckpt(sd_model, _lora_checkpoints())
+    return {
+        "epoch": epoch, "steps": steps, "max_steps": max_steps,
+        "base": base, "arch": arch, "sd_model_name": sd_model,
+        "ckpt": ckpt, "ckpt_src": ckpt_src,
+        "trigger": trigger, "triggers": triggers,
+        "trigger_src": tsrc, "trigger_score": tscore,
+        "top_tags": top_tags,
+    }
+
+
+_lora_state = {"files": {}, "items": [], "roots": [], "scan_ms": 0,
+               "built_at": None}
+
+
+def _lora_write_index(items, roots, scan_ms):
+    try:
+        os.makedirs(_lora_cache_dir(), exist_ok=True)
+        path = _lora_index_file()
+        tmp = path + ".tmp"
+        payload = {"schema": 1, "built_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                   "roots": roots, "scan_ms": scan_ms, "count": len(items),
+                   "items": items}
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False)
+        os.replace(tmp, path)
+    except Exception as e:
+        _log("lora index write failed: %r" % (e,))
+
+
+def _scan_loras(force=False):
+    t0 = time.time()
+    roots = _lora_roots()
+    exts = _lora_supported_exts()
+    found = {}
+    for root in roots:
+        if not os.path.isdir(root):
+            continue
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames.sort()
+            for fn in filenames:
+                if os.path.splitext(fn)[1].lower() not in exts:
+                    continue
+                abs_path = os.path.join(dirpath, fn)
+                try:
+                    st = os.stat(abs_path)
+                except OSError:
+                    continue
+                rel_os = os.path.relpath(abs_path, root)
+                rel = rel_os.replace(os.sep, "/")
+                if not rel or rel.startswith("../") or rel == "..":
+                    continue
+                key = os.path.abspath(abs_path)
+                found[key] = {"root": root, "abs": key, "rel": rel,
+                              "rel_os": rel_os, "mtime": st.st_mtime,
+                              "size": st.st_size}
+    old = {} if force else _lora_state.get("files", {})
+    files_cache = {}
+    for key, info in found.items():
+        prev = old.get(key)
+        if (prev and prev.get("mtime") == info["mtime"]
+                and prev.get("size") == info["size"]
+                and prev.get("rel") == info["rel"]):
+            files_cache[key] = prev
+            continue
+        rec = dict(info)
+        rel_dir = os.path.dirname(info["rel"]).replace("\\", "/")
+        rec.update(_parse_lora_file(info["abs"], info["root"], rel_dir,
+                                    os.path.basename(info["rel"])))
+        files_cache[key] = rec
+
+    groups = {}
+    for key, rec in files_cache.items():
+        stem = os.path.splitext(os.path.basename(rec["rel"]))[0]
+        base = _lora_base_name(stem)
+        rel_dir = os.path.dirname(rec["rel"]).replace("\\", "/")
+        gkey = (rec["root"], rel_dir.casefold(), base.casefold())
+        groups.setdefault(gkey, []).append(rec)
+
+    items = []
+    for recs in groups.values():
+        def rep_key(r):
+            ep = r.get("epoch")
+            ep = ep if isinstance(ep, int) else -1
+            stem = os.path.splitext(os.path.basename(r["rel"]))[0]
+            return (ep, _lora_suffix_num(stem), r.get("mtime") or 0,
+                    r.get("size") or 0)
+        recs_sorted = sorted(recs, key=rep_key, reverse=True)
+        rep = recs_sorted[0]
+        rel_dir = os.path.dirname(rep["rel"]).replace("\\", "/")
+        base = _lora_base_name(os.path.splitext(os.path.basename(rep["rel"]))[0])
+        prev_path, prev_src = _lora_find_preview(rep["abs"], rep["rel"])
+        epochs = [r.get("epoch") for r in recs if isinstance(r.get("epoch"), int)]
+        versions = []
+        for r in recs_sorted:
+            stem = os.path.splitext(os.path.basename(r["rel"]))[0]
+            versions.append({
+                "file": r["rel"], "file_os": r["rel_os"],
+                "epoch": r.get("epoch"), "steps": r.get("steps"),
+                "max_steps": r.get("max_steps"), "size": r.get("size"),
+                "mtime": r.get("mtime"), "suffix": _lora_suffix_num(stem),
+            })
+        items.append({
+            "id": (rel_dir + "|" if rel_dir else "") + base,
+            "dir": rel_dir, "name": base,
+            "file": rep["rel"], "file_os": rep["rel_os"],
+            "files": [r["rel"] for r in recs_sorted],
+            "versions": versions,
+            "size": rep.get("size"), "mtime": rep.get("mtime"),
+            "epoch": rep.get("epoch"),
+            "max_epoch": max(epochs) if epochs else None,
+            "steps": rep.get("steps"), "max_steps": rep.get("max_steps"),
+            "base": rep.get("base") or "", "arch": rep.get("arch") or "",
+            "sd_model_name": rep.get("sd_model_name") or "",
+            "ckpt": rep.get("ckpt"), "ckpt_src": rep.get("ckpt_src"),
+            "trigger": rep.get("trigger") or "",
+            "triggers": rep.get("triggers") or [],
+            "trigger_src": rep.get("trigger_src") or "none",
+            "trigger_score": rep.get("trigger_score") or 0,
+            "top_tags": rep.get("top_tags") or [],
+            "preview": bool(prev_path), "preview_src": prev_src,
+            "preview_v": int(os.path.getmtime(prev_path)) if prev_path
+            else int(rep.get("mtime") or 0),
+        })
+    items.sort(key=lambda it: (it["dir"].casefold(), it["name"].casefold()))
+    scan_ms = round((time.time() - t0) * 1000, 1)
+    _lora_state.update(files=files_cache, items=items, roots=roots,
+                       scan_ms=scan_ms,
+                       built_at=time.strftime("%Y-%m-%d %H:%M:%S"))
+    _lora_write_index(items, roots, scan_ms)
+    return _lora_payload()
+
+
+def _lora_payload():
+    roots = _lora_state.get("roots") or []
+    items = _lora_state.get("items") or []
+    return {
+        "ok": True,
+        "root": roots[0] if len(roots) == 1 else "",
+        "roots": roots,
+        "count": len(items),
+        "files": len(_lora_state.get("files") or {}),
+        "scan_ms": _lora_state.get("scan_ms") or 0,
+        "built_at": _lora_state.get("built_at"),
+        "items": items,
+    }
+
+
+@PromptServer.instance.routes.get("/dbtags/loras")
+async def get_loras(request):
+    return web.json_response(_scan_loras(), headers=_NO_STORE)
+
+
+@PromptServer.instance.routes.post("/dbtags/loras/rescan")
+async def rescan_loras(request):
+    return web.json_response(_scan_loras(force=True), headers=_NO_STORE)
+
+
+@PromptServer.instance.routes.get("/dbtags/lora/preview")
+async def get_lora_preview(request):
+    rel = _safe_lora_rel(request.query.get("name", ""))
+    if not rel:
+        return web.Response(status=400, text="bad name", headers=_NO_STORE)
+    abs_path, root = _lora_locate(rel)
+    if not abs_path:
+        return web.Response(status=404, text="no such lora", headers=_NO_STORE)
+    path, _src = _lora_find_preview(abs_path, rel)
+    if not path or not os.path.isfile(path):
+        return web.Response(status=404, text="no preview", headers=_NO_STORE)
+    if not (_is_within_path(path, root) or _is_within_path(path, _lora_preview_dir())):
+        return web.Response(status=403, text="blocked", headers=_NO_STORE)
+    resp = web.FileResponse(path)
+    ext = os.path.splitext(path)[1].lower()
+    mime = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+            ".webp": "image/webp", ".gif": "image/gif",
+            ".avif": "image/avif"}.get(ext) or mimetypes.guess_type(path)[0]
+    if mime:
+        resp.headers["Content-Type"] = mime
+    resp.headers["Cache-Control"] = _CACHE_IMAGE["Cache-Control"]
+    return resp
+
+
+def _lora_options():
+    samplers = list(LORA_FALLBACK_SAMPLERS)
+    schedulers = list(LORA_FALLBACK_SCHEDULERS)
+    try:
+        from comfy.samplers import KSampler
+        if getattr(KSampler, "SAMPLERS", None):
+            samplers = list(KSampler.SAMPLERS)
+        if getattr(KSampler, "SCHEDULERS", None):
+            schedulers = list(KSampler.SCHEDULERS)
+    except Exception:
+        pass
+    if LORA_DEFAULT_PARAMS["sampler"] not in samplers:
+        samplers.insert(0, LORA_DEFAULT_PARAMS["sampler"])
+    if LORA_DEFAULT_PARAMS["scheduler"] not in schedulers:
+        schedulers.insert(0, LORA_DEFAULT_PARAMS["scheduler"])
+    return {
+        "ok": True,
+        "samplers": samplers,
+        "schedulers": schedulers,
+        "checkpoints": _lora_checkpoints(),
+        "defaults": dict(LORA_DEFAULT_PARAMS),
+    }
+
+
+@PromptServer.instance.routes.get("/dbtags/lora/options")
+async def get_lora_options(request):
+    return web.json_response(_lora_options(), headers=_NO_STORE)
+
+
+def _lora_norm_params(raw):
+    raw = raw if isinstance(raw, dict) else {}
+
+    def num(key, default, lo, hi, typ=float):
+        try:
+            v = typ(raw.get(key, default))
+        except (TypeError, ValueError):
+            v = typ(default)
+        if not isinstance(v, (int, float)) or v != v:
+            v = typ(default)
+        return max(lo, min(hi, v))
+
+    w = int(round(num("width", 832, 64, 2048, int) / 8.0)) * 8
+    h = int(round(num("height", 1216, 64, 2048, int) / 8.0)) * 8
+    w = max(64, min(2048, w))
+    h = max(64, min(2048, h))
+    prompt = raw.get("prompt")
+    if prompt is None:
+        prompt = LORA_DEFAULT_PROMPT
+    negative = raw.get("negative")
+    if negative is None:
+        negative = LORA_DEFAULT_NEG
+    return {
+        "prompt": str(prompt),
+        "negative": str(negative),
+        "width": w, "height": h,
+        "steps": num("steps", 28, 1, 100, int),
+        "cfg": round(num("cfg", 5.0, 0.1, 30.0, float), 2),
+        "sampler": str(raw.get("sampler") or LORA_DEFAULT_PARAMS["sampler"]),
+        "scheduler": str(raw.get("scheduler") or LORA_DEFAULT_PARAMS["scheduler"]),
+        "seed": num("seed", 12345, 0, 2147483647, int),
+        "strength": round(num("strength", 0.8, 0.0, 2.0, float), 2),
+        "top_n": num("top_n", 8, 1, 32, int),
+        "ckpt": str(raw.get("ckpt") or ""),
+    }
+
+
+def _lora_expand_prompt(template, item, top_n=8):
+    tmpl = str(template if template is not None else LORA_DEFAULT_PROMPT)
+    trig = str(item.get("trigger") or "")
+    top = []
+    try:
+        n = max(0, int(top_n))
+    except (TypeError, ValueError):
+        n = 8
+    for row in (item.get("top_tags") or []):
+        if len(top) >= n:
+            break
+        tag = row[0] if isinstance(row, (list, tuple)) and row else str(row)
+        if not tag:
+            continue
+        if _lora_norm(tag) == _lora_norm(trig) or tag in top:
+            continue
+        top.append(tag)
+    s = tmpl.replace("{trigger}", trig).replace("{top_tags}", ", ".join(top))
+    s = re.sub(r"\s*,\s*(?:,\s*)+", ", ", s)
+    s = re.sub(r"^\s*,\s*", "", s)
+    s = re.sub(r",\s*$", "", s).strip()
+    return s
+
+
+def _lora_safe_prefix(item):
+    raw = str(item.get("name") or "lora")
+    s = re.sub(r"[^A-Za-z0-9_-]+", "_", raw).strip("_")[:40]
+    return s or "lora"
+
+
+def _lora_build_workflow(item, params, ckpt_name, lora_name, w, h):
+    pos = _lora_expand_prompt(params.get("prompt", LORA_DEFAULT_PROMPT),
+                              item, params.get("top_n", 8))
+    if not pos:
+        pos = item.get("trigger") or item.get("name") or "1girl"
+    neg = str(params.get("negative", LORA_DEFAULT_NEG) or "")
+    strength = params.get("strength", 0.8)
+    prefix = "dbtags_lora_preview/" + _lora_safe_prefix(item)
+    return {
+        "1": {"class_type": "CheckpointLoaderSimple",
+              "inputs": {"ckpt_name": ckpt_name}},
+        "2": {"class_type": "LoraLoader",
+              "inputs": {"model": ["1", 0], "clip": ["1", 1],
+                         "lora_name": lora_name,
+                         "strength_model": strength,
+                         "strength_clip": strength}},
+        "3": {"class_type": "CLIPTextEncode",
+              "inputs": {"clip": ["2", 1], "text": pos}},
+        "4": {"class_type": "CLIPTextEncode",
+              "inputs": {"clip": ["2", 1], "text": neg}},
+        "5": {"class_type": "EmptyLatentImage",
+              "inputs": {"width": w, "height": h, "batch_size": 1}},
+        "6": {"class_type": "KSampler",
+              "inputs": {"model": ["2", 0], "positive": ["3", 0],
+                         "negative": ["4", 0], "latent_image": ["5", 0],
+                         "seed": params.get("seed", 12345),
+                         "steps": params.get("steps", 28),
+                         "cfg": params.get("cfg", 5.0),
+                         "sampler_name": params.get("sampler", "euler_ancestral"),
+                         "scheduler": params.get("scheduler", "normal"),
+                         "denoise": 1.0}},
+        "7": {"class_type": "VAEDecode",
+              "inputs": {"samples": ["6", 0], "vae": ["1", 2]}},
+        "8": {"class_type": "SaveImage",
+              "inputs": {"images": ["7", 0], "filename_prefix": prefix}},
+    }
+
+
+def _lora_workflow_lora_name(item):
+    try:
+        import folder_paths
+        for n in folder_paths.get_filename_list("loras") or []:
+            if str(n).replace("\\", "/") == item.get("file"):
+                return n
+    except Exception:
+        pass
+    return item.get("file_os") or str(item.get("file") or "").replace("/", os.sep)
+
+
+def _lora_store_preview(item, src):
+    abs_path, root = _lora_locate(item.get("file"))
+    dst = None
+    where = None
+    if abs_path:
+        stem = os.path.splitext(abs_path)[0]
+        native = stem + ".preview.png"
+        try:
+            if os.access(os.path.dirname(abs_path), os.W_OK):
+                shutil.copy2(src, native)
+                dst, where = native, "native"
+        except OSError:
+            dst = None
+    if not dst:
+        try:
+            os.makedirs(_lora_preview_dir(), exist_ok=True)
+            dst = _lora_cache_preview_path(item.get("file"))
+            shutil.copy2(src, dst)
+            where = "cache"
+        except OSError as e:
+            raise RuntimeError("preview save failed: %s" % e)
+    try:
+        os.remove(src)
+    except OSError:
+        pass
+    try:
+        os.rmdir(os.path.dirname(src))
+    except OSError:
+        pass
+    return dst, where
+
+
+def _lora_request_unload():
+    """Ask ComfyUI's prompt worker (same path as /free) to unload models and
+    clear execution cache after our preview job ends or pauses for the user."""
+    try:
+        q = getattr(PromptServer.instance, "prompt_queue", None)
+        if not q:
+            return False
+        q.set_flag("unload_models", True)
+        q.set_flag("free_memory", True)
+        return True
+    except Exception as e:
+        _log("lora unload request failed: %r" % (e,))
+        return False
+
+
+async def _lora_unload_and_wait(timeout=4.0):
+    """Set ComfyUI's native unload/free flags, then nudge the prompt worker
+    until it consumes them. set_flag can fire in the tiny window between the
+    worker's get_flags() and q.get(), losing the notify; re-setting until the
+    flags dict clears closes that race."""
+    q = getattr(PromptServer.instance, "prompt_queue", None)
+    if not q:
+        return False
+    try:
+        q.set_flag("unload_models", True)
+        q.set_flag("free_memory", True)
+    except Exception as e:
+        _log("lora unload request failed: %r" % (e,))
+        return False
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        await asyncio.sleep(0.15)
+        try:
+            flags = q.get_flags(reset=False)
+        except Exception:
+            return True
+        if not flags:
+            try:
+                from comfy import model_management as _mm
+                deadline = time.time() + timeout
+                while time.time() < deadline and getattr(_mm, "current_loaded_models", None):
+                    await asyncio.sleep(0.15)
+                await asyncio.sleep(0.2)
+            except Exception:
+                pass
+            return True
+        try:
+            q.set_flag("unload_models", True)
+            q.set_flag("free_memory", True)
+        except Exception:
+            return True
+    return True
+
+
+def _lora_is_oom_text(text):
+    s = str(text or "").lower()
+    return any(k in s for k in ("out of memory", "outofmemory", "cuda oom",
+                                "not enough memory", "allocation on device"))
+
+
+_lora_gen = {
+    "state": "idle", "done": 0, "total": 0, "current": None,
+    "current_name": None, "index": 0, "elapsed": 0, "started": None,
+    "finished": None, "last_error": None, "skipped": 0, "cancel": False,
+    "unloaded": False, "waiting_for_queue": False, "results": [],
+    "params": None,
+}
+_lora_gen_task = None
+
+
+def _lora_gen_snapshot():
+    out = dict(_lora_gen)
+    if out.get("started") and out.get("state") in ("queued", "running"):
+        out["elapsed"] = round(time.time() - out["started"], 1)
+    out["results"] = list(out.get("results") or [])[-50:]
+    return out
+
+
+async def _lora_wait_queue_idle():
+    import execution  # noqa: F401 (ensures ComfyUI modules are loaded)
+    PS = PromptServer.instance
+    q = PS.prompt_queue
+    wait_start = None
+    unloaded_wait = False
+    while q.get_tasks_remaining() != 0:
+        if _lora_gen.get("cancel"):
+            _lora_gen["waiting_for_queue"] = False
+            return False
+        _lora_gen["waiting_for_queue"] = True
+        if wait_start is None:
+            wait_start = time.time()
+        if not unloaded_wait and time.time() - wait_start >= 60:
+            asyncio.create_task(_lora_unload_and_wait(3.0))
+            unloaded_wait = True
+        await asyncio.sleep(1.0)
+    _lora_gen["waiting_for_queue"] = False
+    return True
+
+
+async def _lora_submit_and_wait(item, params, ckpt_name, lora_name, w, h):
+    import execution
+    from server import PromptServer as PSClass
+    PS = PSClass.instance
+    wf = _lora_build_workflow(item, params, ckpt_name, lora_name, w, h)
+    pid = str(uuid.uuid4())
+    try:
+        PS.node_replace_manager.apply_replacements(wf)
+    except Exception:
+        pass
+    ok, err, outputs, _node_errors = await execution.validate_prompt(pid, wf, None)
+    if not ok:
+        msg = err if isinstance(err, str) else json.dumps(err, ensure_ascii=False)
+        return {"ok": False, "error": msg[:800], "oom": False}
+    number = PS.number
+    PS.number += 1
+    extra_data = {"client_id": "dbtags-lora-preview",
+                  "create_time": int(time.time() * 1000)}
+    PS.prompt_queue.put((number, pid, wf, extra_data, outputs, {}))
+    deadline = time.time() + 900
+    while True:
+        await asyncio.sleep(0.6)
+        if time.time() > deadline:
+            return {"ok": False, "error": "timeout waiting for preview", "oom": False}
+        hist = PS.prompt_queue.get_history(prompt_id=pid)
+        if not hist:
+            continue
+        entry = hist.get(pid) or {}
+        status = entry.get("status") or {}
+        if status.get("status_str") == "error":
+            text = json.dumps(status.get("messages") or [], ensure_ascii=False)
+            return {"ok": False, "error": text[:800], "oom": _lora_is_oom_text(text)}
+        imgs = ((entry.get("outputs") or {}).get("8") or {}).get("images") or []
+        if not imgs:
+            return {"ok": False, "error": "no output image", "oom": False}
+        img = imgs[0]
+        try:
+            import folder_paths
+            out_dir = folder_paths.get_output_directory()
+        except Exception:
+            out_dir = ""
+        src = os.path.join(out_dir, img.get("subfolder", ""),
+                           img.get("filename", ""))
+        if not os.path.isfile(src):
+            return {"ok": False, "error": "output file missing: %s" % src,
+                    "oom": False}
+        return {"ok": True, "src": src}
+
+
+async def _lora_gen_worker(targets, params, force):
+    global _lora_gen_task
+    submitted = 0
+    consecutive_fail = 0
+    abort_error = None
+    try:
+        import folder_paths  # noqa: F401
+        ckpts = set(_lora_checkpoints())
+        _lora_gen.update(state="running", done=0, total=len(targets),
+                         current=None, current_name=None, index=0,
+                         elapsed=0, started=time.time(), finished=None,
+                         last_error=None, unloaded=False, waiting_for_queue=False,
+                         results=[], params=params)
+        w, h = params["width"], params["height"]
+        sizes = [(w, h)]
+        if w >= h:
+            if w * h > 1024 * 768:
+                sizes.append((1024, 768))
+            if w * h > 896 * 640:
+                sizes.append((896, 640))
+        else:
+            if w * h > 768 * 1024:
+                sizes.append((768, 1024))
+            if w * h > 640 * 896:
+                sizes.append((640, 896))
+        uniq_sizes = []
+        for sz in sizes:
+            if sz not in uniq_sizes:
+                uniq_sizes.append(sz)
+        sizes = uniq_sizes
+
+        for idx, item in enumerate(targets):
+            if _lora_gen.get("cancel"):
+                break
+            if not force and item.get("preview"):
+                _lora_gen["skipped"] += 1
+                _lora_gen["results"].append({"file": item["file"], "ok": True,
+                                             "skipped": True, "reason": "has_preview"})
+                continue
+            ckpt_name = params.get("ckpt") or item.get("ckpt") or ""
+            if ckpt_name and ckpt_name not in ckpts:
+                ckpt_name = ""
+            if not ckpt_name:
+                _lora_gen["skipped"] += 1
+                _lora_gen["results"].append({"file": item["file"], "ok": False,
+                                             "skipped": True, "error": "no_ckpt"})
+                continue
+            lora_name = _lora_workflow_lora_name(item)
+            if not lora_name:
+                consecutive_fail += 1
+                _lora_gen["last_error"] = "%s: lora file not found" % item.get("name")
+                _lora_gen["results"].append({"file": item["file"], "ok": False,
+                                             "error": "lora file not found"})
+                if consecutive_fail >= 3:
+                    abort_error = _lora_gen["last_error"]
+                    break
+                continue
+            if not await _lora_wait_queue_idle():
+                break
+            if _lora_gen.get("cancel"):
+                break
+            _lora_gen.update(current=item["file"], current_name=item["name"],
+                             index=idx + 1)
+            success = None
+            err = None
+            used_size = sizes[0]
+            for ai, (sw, sh) in enumerate(sizes):
+                res = await _lora_submit_and_wait(item, params, ckpt_name,
+                                                  lora_name, sw, sh)
+                if res.get("ok"):
+                    success = res
+                    used_size = (sw, sh)
+                    break
+                err = res.get("error") or "generation failed"
+                if res.get("oom") and ai + 1 < len(sizes):
+                    _log("lora preview OOM, retry lower size: %s" % (item["file"],))
+                    continue
+                break
+            submitted += 1
+            if success:
+                try:
+                    dst, where = _lora_store_preview(item, success["src"])
+                    consecutive_fail = 0
+                    _lora_gen["done"] += 1
+                    _lora_gen["results"].append({
+                        "file": item["file"], "ok": True, "preview": where,
+                        "path": dst, "width": used_size[0],
+                        "height": used_size[1]})
+                except Exception as e:
+                    consecutive_fail += 1
+                    _lora_gen["last_error"] = "%s: %s" % (item.get("name"), e)
+                    _lora_gen["results"].append({
+                        "file": item["file"], "ok": False, "error": str(e)[:300]})
+                    if consecutive_fail >= 3:
+                        abort_error = _lora_gen["last_error"]
+                        break
+            else:
+                consecutive_fail += 1
+                _lora_gen["last_error"] = "%s: %s" % (item.get("name"),
+                                                      str(err)[:400])
+                _lora_gen["results"].append({
+                    "file": item["file"], "ok": False,
+                    "error": str(err)[:300]})
+                if consecutive_fail >= 3:
+                    abort_error = _lora_gen["last_error"]
+                    break
+            _lora_gen["current"] = None
+        final_state = "done"
+        if _lora_gen.get("cancel"):
+            final_state = "cancelled"
+        elif abort_error:
+            final_state = "error"
+            _lora_gen["last_error"] = abort_error
+        unloaded = await _lora_unload_and_wait() if submitted else True
+        _lora_gen.update(state=final_state, unloaded=unloaded,
+                         finished=time.time(), current=None, current_name=None,
+                         waiting_for_queue=False)
+        _lora_gen["elapsed"] = round(_lora_gen["finished"] - _lora_gen["started"], 1)
+    except Exception as e:
+        unloaded = await _lora_unload_and_wait() if submitted else True
+        _lora_gen.update(state="error", last_error=str(e)[:500],
+                         finished=time.time(), current=None, current_name=None,
+                         waiting_for_queue=False, unloaded=unloaded)
+        if _lora_gen.get("started"):
+            _lora_gen["elapsed"] = round(_lora_gen["finished"] - _lora_gen["started"], 1)
+    finally:
+        _lora_gen_task = None
+
+
+@PromptServer.instance.routes.post("/dbtags/lora/gen")
+async def start_lora_gen(request):
+    global _lora_gen_task
+    try:
+        data = await request.json()
+    except Exception:
+        data = None
+    if not isinstance(data, dict):
+        data = {}
+    if _lora_gen.get("state") in ("queued", "running"):
+        return web.json_response({"ok": False, "error": "busy",
+                                  "job": _lora_gen_snapshot()},
+                                 status=409, headers=_NO_STORE)
+    payload = _scan_loras()
+    items = payload.get("items") or []
+    wanted = data.get("items")
+    if isinstance(wanted, list) and wanted:
+        wset = {str(x) for x in wanted}
+        items = [it for it in items
+                 if it.get("file") in wset or it.get("id") in wset]
+    force = bool(data.get("force"))
+    params = _lora_norm_params(data.get("params"))
+    opts = _lora_options()
+    if params["sampler"] not in opts["samplers"]:
+        params["sampler"] = LORA_DEFAULT_PARAMS["sampler"]
+    if params["scheduler"] not in opts["schedulers"]:
+        params["scheduler"] = LORA_DEFAULT_PARAMS["scheduler"]
+    ckpts = set(opts["checkpoints"])
+    targets = []
+    skipped = 0
+    for it in items:
+        if not force and it.get("preview"):
+            skipped += 1
+            continue
+        ckpt = params.get("ckpt") or it.get("ckpt") or ""
+        if not ckpt or ckpt not in ckpts:
+            skipped += 1
+            continue
+        targets.append(it)
+    try:
+        limit = int(data.get("limit", 5))
+    except (TypeError, ValueError):
+        limit = 5
+    limit = max(0, min(1000, limit))
+    if limit > 0:
+        targets = targets[:limit]
+    if not targets:
+        return web.json_response({"ok": False, "error": "no_targets",
+                                  "skipped": skipped},
+                                 status=400, headers=_NO_STORE)
+    _lora_gen.update(state="queued", done=0, total=len(targets),
+                     current=None, current_name=None, index=0, elapsed=0,
+                     started=time.time(), finished=None, last_error=None,
+                     skipped=skipped, cancel=False, unloaded=False,
+                     waiting_for_queue=False, results=[], params=params)
+    _lora_gen_task = asyncio.create_task(_lora_gen_worker(targets, params, force))
+    return web.json_response({"ok": True, "job": _lora_gen_snapshot()},
+                             headers=_NO_STORE)
+
+
+@PromptServer.instance.routes.post("/dbtags/lora/gen/cancel")
+async def cancel_lora_gen(request):
+    if _lora_gen.get("state") not in ("queued", "running"):
+        return web.json_response({"ok": False, "error": "no active job"},
+                                 status=409, headers=_NO_STORE)
+    _lora_gen["cancel"] = True
+    return web.json_response({"ok": True, "state": "cancelling"},
+                             headers=_NO_STORE)
+
+
+@PromptServer.instance.routes.get("/dbtags/lora/gen")
+async def get_lora_gen(request):
+    return web.json_response(_lora_gen_snapshot(), headers=_NO_STORE)
 
 
 def get_ext_dir(subpath=None):
