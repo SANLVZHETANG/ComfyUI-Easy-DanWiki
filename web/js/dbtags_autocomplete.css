@@ -1277,6 +1277,13 @@ html.dbtags-noblur .dbtags-ac-preview {
 	backdrop-filter: none;
 }
 
+/* v0.5.4: 只在编辑提示词时候显示悬浮窗 - gate hides HUD + ball while keeping
+   their inline display/open/collapsed state untouched for restore */
+.dbtags-ac-hud.dbtags-ac-hud--gated,
+.dbtags-ac-hud-ball.dbtags-ac-hud--gated {
+	display: none !important;
+}
+
 /* fixed header + tab strip, single scroll zone below: no sticky tricks */
 .dbtags-ac-hud-scroll {
 	flex: 1 1 auto;

@@ -10,14 +10,14 @@ import { $el } from "../../../scripts/ui.js";
 // stylesheet: load dbtags_autocomplete.css (same dir as this file)
 /* versioning follows semver: MAJOR = incompatible changes,
 MINOR = new features, PATCH = fixes (current scheme set at v0.1.1) */
-const VERSION = "v0.5.3";  // display only (status line); tag git with this label
+const VERSION = "v0.5.4";  // display only (status line); tag git with this label
 /* Split cache keys: DATA_V rides the category index JSONs + image URLs,
 ASSET_V rides the two stylesheet links. Bump DATA_V only when the data/image
 store actually changes (rebuild -> users re-fetch ~25MB by design); bump
 ASSET_V for any CSS/theming change (only ~66KB). Pure-js fixes need neither
 (ComfyUI serves this file itself with ETag/Last-Modified). */
 const DATA_V = "v0.4.7e";
-const ASSET_V = "a45";
+const ASSET_V = "a46";
 /* v0.5: image-POOL cache generation, decoupled from DATA_V (index).
    Every /dbtags/image URL carries &v=<IMG_V>; bump when the packs
    change (re-cuts, install-fixes, cache pollution) - pack refreshes
@@ -2748,6 +2748,7 @@ const SETTING_DEFS = {
 	blur: "false",
 	bracketNav: "true",
 	hudMode: "true",
+	hudEditOnly: "false", // v0.5.4: show the HUD (+ ball) only while editing a prompt textarea
 	hudOnType: "keep",
 	hudClose: "ball",
 	hudDblCloseAll: "true",
@@ -3037,6 +3038,41 @@ function copyText(text) {
 	}
 }
 
+/* v0.5.4: "只在编辑提示词时候显示悬浮窗". The gate is a class (not inline
+   display) so the window's own open/collapsed/blank state is untouched and
+   returns exactly as it was when focus comes back to a prompt textarea. */
+const HUD_KEEP_SEL = ".dbtags-ac-hud, .dbtags-ac-hud-ball, .dbtags-ac-imgcard, .dbtags-ac-wrap, .dbtags-ac-gb";
+let _hudPtrIn = false;
+let _hudGateTimer = 0;
+
+function hudInKeepScope(t) {
+	return !!(t && t.closest && t.closest(HUD_KEEP_SEL));
+}
+
+function hudPromptEditing() {
+	const ae = document.activeElement;
+	if (!ae || ae.tagName !== "TEXTAREA") return false;
+	if (ae.closest && (ae.closest(HUD_KEEP_SEL) || ae.closest(".dbtags-ac-styler"))) return false;
+	if (ae._dbtagsACOptOut) return false;
+	return !!(ae._dbtagsAC || ae._dbtagsWidget);
+}
+
+function hudGateAllowed() {
+	if (Config.get("hudEditOnly", "false") !== "true") return true;
+	if (_styler && _styler._hudPreview) return true;   // live preview in settings stays visible
+	if (hudPromptEditing()) return true;
+	if (_hudPtrIn) return true;                        // interacting with HUD / popup
+	return hudInKeepScope(document.activeElement);
+}
+
+function scheduleHudGate(delay = 80) {
+	clearTimeout(_hudGateTimer);
+	_hudGateTimer = setTimeout(() => {
+		_hudGateTimer = 0;
+		if (_hud) _hud.syncGate();
+	}, delay);
+}
+
 function hudSync() {
 	const on = _hudOn;
 	if (on && !_hud) {
@@ -3053,6 +3089,7 @@ function hudSync() {
 	if (_hud) _hud.syncLayout();
 	// hudClose can be flipped while a collapsed ball is on screen
 	if (_hud && Config.get("hudClose", "ball") !== "ball") _hud.hideBall();
+	if (_hud) _hud.syncGate();
 }
 
 class Hud {
@@ -3211,6 +3248,44 @@ class Hud {
 			this.#renderTabs();
 			this.#renderCurrent();
 		});
+		// v0.5.4: edit-only gate listeners (focus + pointer scope)
+		this._gateAllowed = null;
+		this._onGateFocus = () => scheduleHudGate(80);
+		this._onGateOver = (e) => {
+			const inside = hudInKeepScope(e.target);
+			if (inside === _hudPtrIn) return;
+			_hudPtrIn = inside;
+			scheduleHudGate(inside ? 0 : 180);
+		};
+		this._onGateOut = (e) => {
+			if (!hudInKeepScope(e.target) || hudInKeepScope(e.relatedTarget)) return;
+			_hudPtrIn = false;
+			scheduleHudGate(180);
+		};
+		this._onGateDown = (e) => {
+			_hudPtrIn = hudInKeepScope(e.target);
+			scheduleHudGate(_hudPtrIn ? 0 : 80);
+		};
+		document.addEventListener("focusin", this._onGateFocus, true);
+		document.addEventListener("focusout", this._onGateFocus, true);
+		document.addEventListener("pointerover", this._onGateOver, true);
+		document.addEventListener("pointerout", this._onGateOut, true);
+		document.addEventListener("pointerdown", this._onGateDown, true);
+		this.syncGate(true);
+	}
+
+	/* v0.5.4: hide/show the HUD + ball for "只在编辑提示词时候显示悬浮窗" */
+	syncGate(force) {
+		const ok = hudGateAllowed();
+		if (!force && ok === this._gateAllowed) return;
+		this._gateAllowed = ok;
+		this.el.classList.toggle("dbtags-ac-hud--gated", !ok);
+		this.ball.classList.toggle("dbtags-ac-hud--gated", !ok);
+		if (!ok) {
+			this.#closeImgCard();
+			this._hideImgHint();
+			hideLinkPreview();
+		}
 	}
 
 	/* the × button / title-bar dblclick: hudClose decides — park as a ball
@@ -3679,6 +3754,16 @@ class Hud {
 		this._imgHint?.remove();
 		this._imgHint = null;
 		if (this._ro) this._ro.disconnect();
+		if (this._onGateFocus) {
+			document.removeEventListener("focusin", this._onGateFocus, true);
+			document.removeEventListener("focusout", this._onGateFocus, true);
+			document.removeEventListener("pointerover", this._onGateOver, true);
+			document.removeEventListener("pointerout", this._onGateOut, true);
+			document.removeEventListener("pointerdown", this._onGateDown, true);
+		}
+		clearTimeout(_hudGateTimer);
+		_hudGateTimer = 0;
+		_hudPtrIn = false;
 		this.el.remove();
 		this.ball.remove();
 	}
@@ -4362,6 +4447,9 @@ function openStyler() {
 	}
 	try {
 		_styler = new Styler();
+		// v0.5.4: _styler was still null during the constructor, so re-evaluate
+		// the edit-only gate now that the live HUD preview can bypass it
+		if (_hud) _hud.syncGate?.(true);
 	} catch (err) {
 		console.error("[dbtags] styler failed to open:", err);
 		window.alert("设置和外观打开失败：" + (err && err.message ? err.message : err));
@@ -4481,6 +4569,7 @@ class Styler {
 		// anchor the real HUD to the right-hand side of the settings window
 		const el = _hud.el;
 		el.style.display = "";
+		_hud.syncGate?.(true);
 		const r = this.el.getBoundingClientRect();
 		const w = el.offsetWidth || 250;
 		const h = el.offsetHeight || 320;
@@ -4495,7 +4584,7 @@ class Styler {
 
 	#hideHudPreview() {
 		this._hudDemoTag = null;
-		if (_hud) { _hud.sessionClosed(); _hud.el.style.display = "none"; }
+		if (_hud) { _hud.sessionClosed(); _hud.el.style.display = "none"; _hud.syncGate?.(true); }
 	}
 
 	/* every control write funnels through here: store -> re-apply -> live everywhere */
@@ -5078,6 +5167,7 @@ class Styler {
 			$el("button.dbtags-ac-styler-btn", { textContent: labelText, title: "取消独立设置，跟随候选列表", onclick }),
 		]);
 		hudRows.append(
+			this.#boolRow("只在编辑提示词时候显示悬浮窗", "hudEditOnly", "false", "开启后：只有焦点在提示词输入框（正在编辑提示词）时悬浮窗才显示；点到画布、设置等其它地方自动隐藏（悬浮球也一起隐藏），回到提示词框时恢复原样；鼠标停在悬浮窗上或操作悬浮窗时保持显示。"),
 			this.#comboRow("输入候选词后", "hudOnType", [["clear", "清空详细页（变空白）"], ["keep", "保留当前详细页"]], "clear"),
 			this.#comboRow("点击X时", "hudClose", [["ball", "变为悬浮球"], ["clear", "直接关闭"]], "ball"),
 			this.#boolRow("双击标签页关闭所有标签页", "hudDblCloseAll", "false"),
