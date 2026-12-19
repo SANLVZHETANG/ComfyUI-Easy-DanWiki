@@ -2321,6 +2321,38 @@ button.dbtags-ac-ip-chip {
 	outline: none;
 }
 .dbtags-ac-loradock-search:focus { border-color: var(--dbtags-ac-highlight); }
+.dbtags-ac-loradock-filters {
+	display: flex;
+	gap: 6px;
+	margin: 6px 8px 0;
+}
+.dbtags-ac-loradock-filter {
+	flex: 1;
+	min-width: 0;
+	height: 24px;
+	padding: 0 8px;
+	border: 1px solid var(--dbtags-ac-border);
+	border-radius: 6px;
+	background: var(--dbtags-ac-bg2);
+	color: var(--dbtags-ac-sub);
+	font-family: inherit;
+	font-size: 11px;
+	line-height: 1;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	cursor: pointer;
+}
+.dbtags-ac-loradock-filter:hover {
+	background: rgba(127, 127, 127, 0.16);
+	color: var(--dbtags-ac-text);
+}
+.dbtags-ac-loradock-filter.is-active {
+	border-color: var(--dbtags-ac-highlight);
+	color: var(--dbtags-ac-highlight);
+	background: var(--dbtags-ac-selected, rgba(127, 127, 127, 0.12));
+	font-weight: 700;
+}
 .dbtags-ac-loradock-prev {
 	margin: 7px 8px 0;
 	padding: 4px;

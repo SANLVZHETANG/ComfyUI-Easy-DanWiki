@@ -17,7 +17,7 @@ store actually changes (rebuild -> users re-fetch ~25MB by design); bump
 ASSET_V for any CSS/theming change (only ~66KB). Pure-js fixes need neither
 (ComfyUI serves this file itself with ETag/Last-Modified). */
 const DATA_V = "v0.4.7e";
-const ASSET_V = "a59";
+const ASSET_V = "a60";
 /* v0.5: image-POOL cache generation, decoupled from DATA_V (index).
    Every /dbtags/image URL carries &v=<IMG_V>; bump when the packs
    change (re-cuts, install-fixes, cache pollution) - pack refreshes
@@ -2140,38 +2140,108 @@ function loraFavKey(it) {
 	return "id:" + ((it && (it.id || it.file)) || "");
 }
 
-function loraFavList() {
+function loraFavRawList() {
 	try {
 		const a = JSON.parse(Config.get("loraFavorites", "[]") || "[]");
-		return Array.isArray(a) ? a.filter((x) => typeof x === "string") : [];
+		return Array.isArray(a) ? a : [];
 	} catch (e) {
 		return [];
 	}
 }
 
-function loraFavSet() {
-	return new Set(loraFavList());
+function loraFavNormEntry(x) {
+	if (typeof x === "string" && x) return { key: x, file: "", epoch: null };
+	if (x && typeof x === "object" && typeof x.key === "string" && x.key) {
+		let ep = null;
+		if (x.epoch != null && x.epoch !== "") {
+			const n = Number(x.epoch);
+			if (Number.isFinite(n)) ep = n;
+		}
+		return { key: x.key, file: typeof x.file === "string" ? x.file : "", epoch: ep };
+	}
+	return null;
+}
+
+function loraFavEntries() {
+	const out = [];
+	for (const x of loraFavRawList()) {
+		const e = loraFavNormEntry(x);
+		if (e) out.push(e);
+	}
+	return out;
+}
+
+function loraFavEntry(it) {
+	if (!it) return null;
+	const key = loraFavKey(it);
+	return loraFavEntries().find((e) => e.key === key) || null;
+}
+
+function loraFavSaveEntries(entries) {
+	const raw = [];
+	for (const e of entries) {
+		if (!e || !e.key) continue;
+		if (e.file) raw.push({ key: e.key, file: e.file, epoch: e.epoch != null ? e.epoch : null });
+		else raw.push(e.key);
+	}
+	Config.set("loraFavorites", JSON.stringify(raw));
 }
 
 function loraFavIs(it) {
-	return !!it && loraFavSet().has(loraFavKey(it));
+	return !!loraFavEntry(it);
 }
 
-function toggleLoraFavorite(it) {
-	if (!it) return false;
+/* v0.6.0: a favorite remembers the chosen epoch/version file. Legacy string
+   entries (id only) fall back to the epoch pick / group representative. */
+function loraFavVersion(it) {
+	const e = loraFavEntry(it);
+	if (!e) return null;
+	if (e.file) {
+		const v = loraVersionByFile(it, e.file);
+		if (v) return v;
+	}
+	if (e.epoch != null) {
+		const v = (it.versions || []).find((x) => x && Number(x.epoch) === e.epoch);
+		if (v) return v;
+	}
+	return null;
+}
+
+function loraFavRemember(it, ver) {
+	if (!it || !ver) return;
+	const entries = loraFavEntries();
 	const key = loraFavKey(it);
-	const list = loraFavList();
-	const i = list.indexOf(key);
-	if (i >= 0) list.splice(i, 1);
-	else list.push(key);
-	Config.set("loraFavorites", JSON.stringify(list));
-	return i < 0;
+	const i = entries.findIndex((e) => e.key === key);
+	if (i < 0) return;
+	const vf = ver.file || it.file;
+	const ve = ver.epoch != null ? Number(ver.epoch) : null;
+	entries[i] = { key, file: vf, epoch: Number.isFinite(ve) ? ve : null };
+	loraFavSaveEntries(entries);
+}
+
+function toggleLoraFavorite(it, ver = null) {
+	if (!it) return false;
+	const entries = loraFavEntries();
+	const key = loraFavKey(it);
+	const i = entries.findIndex((e) => e.key === key);
+	if (i >= 0) {
+		entries.splice(i, 1);
+		loraFavSaveEntries(entries);
+		return false;
+	}
+	const v = ver || loraEpochPickVersion(it) || { file: it.file, epoch: it.epoch };
+	entries.push({
+		key,
+		file: v.file || it.file,
+		epoch: v.epoch != null && Number.isFinite(Number(v.epoch)) ? Number(v.epoch) : null,
+	});
+	loraFavSaveEntries(entries);
+	return true;
 }
 
 function loraFavFirstSort(a, b) {
-	const fav = loraFavSet();
-	const fa = fav.has(loraFavKey(a)) ? 0 : 1;
-	const fb = fav.has(loraFavKey(b)) ? 0 : 1;
+	const fa = loraFavIs(a) ? 0 : 1;
+	const fb = loraFavIs(b) ? 0 : 1;
 	if (fa !== fb) return fa - fb;
 	const pa = a.preview ? 0 : 1;
 	const pb = b.preview ? 0 : 1;
@@ -2220,6 +2290,7 @@ function setLoraEpochPick(it, ver) {
 	if (normLoraPath(ver.file) === normLoraPath(it.file)) delete m[key];
 	else m[key] = ver.file;
 	Config.set("loraEpochPick", JSON.stringify(m));
+	loraFavRemember(it, ver);
 }
 
 function showLoraPreviewCard(lora) {
@@ -7999,6 +8070,7 @@ class LoraDock {
 		this._hoverUrl = "";
 		this._hoverAnchor = null;
 		this.view = Config.get("loraDockView", "tiles") === "list" ? "list" : "tiles";
+		this.filter = Config.get("loraDockFilter", "all") === "fav" ? "fav" : "all";
 		this.activeSlot = null;
 		this._savedStrength = {};
 		this._autoOpened = false;
@@ -8063,6 +8135,16 @@ class LoraDock {
 				this.collapse(true);
 			}
 		};
+		this.filterAllBtn = $el("button.dbtags-ac-loradock-filter", {
+			type: "button", textContent: "全部", title: "显示全部 LoRA",
+		});
+		this.filterFavBtn = $el("button.dbtags-ac-loradock-filter", {
+			type: "button", textContent: "★ 星标 0",
+			title: "只看星标 LoRA（星标会记住所选 epoch）",
+		});
+		this.filterAllBtn.onclick = (e) => { e.stopPropagation(); this.setFilter("all"); };
+		this.filterFavBtn.onclick = (e) => { e.stopPropagation(); this.setFilter("fav"); };
+		this.filterRow = $el("div.dbtags-ac-loradock-filters", {}, [this.filterAllBtn, this.filterFavBtn]);
 
 		this.strength = $el("input.dbtags-ac-loradock-strength", {
 			type: "number", min: "0", max: "2", step: "0.05",
@@ -8166,7 +8248,7 @@ class LoraDock {
 		this.resizeHandle = $el("div.dbtags-ac-loradock-resize", {
 			title: "拖动调整窗口大小",
 		});
-		this.panel.append(this.head, this.search, strengthRow, bindRow, this.tileRow, this.list, this.hint, this.resizeHandle);
+		this.panel.append(this.head, this.search, this.filterRow, strengthRow, bindRow, this.tileRow, this.list, this.hint, this.resizeHandle);
 		this.applyTileSize();
 		this.refreshBindUI();
 
@@ -8449,11 +8531,10 @@ class LoraDock {
 
 	filtered() {
 		const kw = (this.search?.value || "").trim().toLowerCase();
-		let list;
-		if (!kw) {
-			list = this.items.slice();
-		} else {
-			list = this.items.filter((it) => {
+		const favOnly = this.filter === "fav";
+		let list = favOnly ? this.items.filter((it) => loraFavIs(it)) : this.items.slice();
+		if (kw) {
+			list = list.filter((it) => {
 				const hay = [
 					it.name, it.dir, it.file, it.trigger,
 					...(it.triggers || []),
@@ -8498,6 +8579,12 @@ class LoraDock {
 		this.renderList();
 	}
 
+	setFilter(f) {
+		this.filter = f === "fav" ? "fav" : "all";
+		Config.set("loraDockFilter", this.filter);
+		this.renderList();
+	}
+
 	preferredVersion(it, node = null) {
 		if (!it) return null;
 		if (node) {
@@ -8507,7 +8594,8 @@ class LoraDock {
 				if (sv) return sv;
 			}
 		}
-		return loraEpochPickVersion(it)
+		return loraFavVersion(it)
+			|| loraEpochPickVersion(it)
 			|| loraVersionByFile(it, it.file)
 			|| { file: it.file, epoch: it.epoch };
 	}
@@ -8694,18 +8782,27 @@ class LoraDock {
 		this.applyTileSize();
 		if (this.listBtn) this.listBtn.classList.toggle("is-active", this.view === "list");
 		if (this.tilesBtn) this.tilesBtn.classList.toggle("is-active", this.view === "tiles");
+		const favCount = this.items.filter((it) => loraFavIs(it)).length;
+		if (this.filterAllBtn) this.filterAllBtn.classList.toggle("is-active", this.filter !== "fav");
+		if (this.filterFavBtn) {
+			this.filterFavBtn.classList.toggle("is-active", this.filter === "fav");
+			this.filterFavBtn.textContent = `★ 星标 ${favCount}`;
+		}
 		const items = this.filtered();
 		const { node, slots } = this.getTargetState();
 		this.list.replaceChildren();
 		if (!items.length) {
-			this.list.append($el("div.dbtags-ac-loradock-empty", {
-				textContent: this.items.length ? "没有匹配的 LoRA" : "models/loras 里没有 LoRA",
-			}));
+			let msg = this.items.length ? "没有匹配的 LoRA" : "models/loras 里没有 LoRA";
+			if (this.filter === "fav") {
+				msg = favCount ? "星标里没有匹配的 LoRA"
+					: "还没有星标：点卡片右上角 ☆ 收藏（会记住当前 epoch）";
+			}
+			this.list.append($el("div.dbtags-ac-loradock-empty", { textContent: msg }));
 			if (!this.hover) this.showPreview(null, { card: false });
 			return;
 		}
 		this.list.append($el("div.dbtags-ac-loradock-listhint", {
-			textContent: `共 ${items.length} 个 LoRA`,
+			textContent: this.filter === "fav" ? `星标 ${items.length} 个` : `共 ${items.length} 个 LoRA`,
 		}));
 		if (this.view === "tiles") {
 			for (const it of items) {
@@ -8743,16 +8840,23 @@ class LoraDock {
 				if (!slot) badge.style.display = "none";
 				wrap.append(badge);
 				const favOn = loraFavIs(it);
+				const starVer = prefVer || this.preferredVersion(it, node);
+				const starLabel = loraVersionLabel(starVer || it, it);
+				const starMulti = (it.versions || []).length > 1;
 				const star = $el("button.dbtags-ac-loradock-star.dbtags-ac-loradock-tile-star", {
 					type: "button", textContent: favOn ? "★" : "☆",
-					title: favOn ? "取消收藏" : "收藏（标星置顶）",
+					title: favOn
+						? `取消收藏${starMulti ? `（已记住 ${starLabel}）` : ""}`
+						: `收藏（标星置顶${starMulti ? ` · 记住 ${starLabel}` : ""}）`,
 				});
 				if (favOn) star.classList.add("is-fav");
 				star.onclick = (e) => {
 					e.preventDefault();
 					e.stopPropagation();
-					const on = toggleLoraFavorite(it);
-					showLoraToast(on ? `已收藏 ${it.name}` : `已取消收藏 ${it.name}`);
+					const pv = this.preferredVersion(it, node);
+					const on = toggleLoraFavorite(it, pv);
+					const ev = on && starMulti ? ` · ${loraVersionLabel(pv || it, it)}` : "";
+					showLoraToast(on ? `已收藏 ${it.name}${ev}` : `已取消收藏 ${it.name}`);
 					this.renderList();
 				};
 				wrap.append(star);
@@ -8830,16 +8934,22 @@ class LoraDock {
 			]);
 			row.append(info);
 			const favOn = loraFavIs(it);
+			const starMulti = (it.versions || []).length > 1;
+			const starLabel = loraVersionLabel(rowVer || it, it);
 			const star = $el("button.dbtags-ac-loradock-star", {
 				type: "button", textContent: favOn ? "★" : "☆",
-				title: favOn ? "取消收藏" : "收藏（标星置顶）",
+				title: favOn
+					? `取消收藏${starMulti ? `（已记住 ${starLabel}）` : ""}`
+					: `收藏（标星置顶${starMulti ? ` · 记住 ${starLabel}` : ""}）`,
 			});
 			if (favOn) star.classList.add("is-fav");
 			star.onclick = (e) => {
 				e.preventDefault();
 				e.stopPropagation();
-				const on = toggleLoraFavorite(it);
-				showLoraToast(on ? `已收藏 ${it.name}` : `已取消收藏 ${it.name}`);
+				const pv = this.preferredVersion(it, node);
+				const on = toggleLoraFavorite(it, pv);
+				const ev = on && starMulti ? ` · ${loraVersionLabel(pv || it, it)}` : "";
+				showLoraToast(on ? `已收藏 ${it.name}${ev}` : `已取消收藏 ${it.name}`);
 				this.renderList();
 			};
 			row.append(star);
