@@ -2569,8 +2569,8 @@ button.dbtags-ac-lora-apply {
 .dbtags-ac-loradock-tile-badge {
 	position: absolute;
 	left: 3px;
-	top: 3px;
-	max-width: calc(100% - 28px);
+	bottom: 3px;
+	max-width: calc(100% - 6px);
 	overflow: hidden;
 	text-overflow: ellipsis;
 	background: rgba(var(--dbtags-ac-bg-rgb), 0.92);
