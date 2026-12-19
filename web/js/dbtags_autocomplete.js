@@ -2038,6 +2038,78 @@ function insertTriggerIntoBound(text) {
 	return "bound";
 }
 
+function removePromptTrigger(text, trigger) {
+	const target = String(trigger || "").trim().toLowerCase();
+	if (!target) return { text: String(text || ""), removed: false };
+	const parts = String(text || "").split(/([,，\n])/);
+	let removed = false;
+	for (let i = parts.length - 1; i >= 0; i -= 2) {
+		if (parts[i].trim().toLowerCase() !== target) continue;
+		removed = true;
+		if (i + 1 < parts.length) {
+			parts.splice(i, 2);
+		} else if (i - 1 >= 0) {
+			parts.splice(i - 1, 2);
+		} else {
+			parts.splice(i, 1);
+		}
+	}
+	if (!removed) return { text: String(text || ""), removed: false };
+	let out = parts.join("");
+	out = out.replace(/([,，]\s*){2,}/g, ", ");
+	out = out.replace(/^\s*[,，]\s*/, "").replace(/\s*[,，]\s*$/, "").trim();
+	return { text: out, removed: true };
+}
+
+function writePromptACValue(ac, next) {
+	const el = ac?.el;
+	if (!el || !el.isConnected) return false;
+	const w = ac.widget || el._dbtagsWidget || null;
+	try {
+		if (w) {
+			w.value = next;
+			w.callback?.(next, app?.canvas, w._node || w.node);
+		}
+	} catch (e) { void 0; }
+	try {
+		el.value = next;
+		el.dispatchEvent(new Event("input", { bubbles: true }));
+		el.dispatchEvent(new Event("change", { bubbles: true }));
+	} catch (e) { void 0; }
+	try { app?.graph?.setDirtyCanvas?.(true, true); } catch (e) { void 0; }
+	return true;
+}
+
+function removeTriggerFromPrompt(trigger) {
+	const trig = String(trigger || "").trim();
+	if (!trig) return { removed: false, target: null };
+	const b = resolveBoundPrompt();
+	if (b) {
+		let cur = "";
+		try {
+			cur = b.widget && b.widget.value != null
+				? String(b.widget.value)
+				: (b.el && "value" in b.el ? String(b.el.value) : "");
+		} catch (e) { cur = ""; }
+		const res = removePromptTrigger(cur, trig);
+		if (res.removed) writePromptWidget(b, res.text);
+		return { removed: res.removed, target: "bound" };
+	}
+	const ac = (_lastPromptAC && _lastPromptAC.el && _lastPromptAC.el.isConnected)
+		? _lastPromptAC
+		: (_activeAC && _activeAC.el && _activeAC.el.isConnected ? _activeAC : null);
+	if (!ac) return { removed: false, target: null };
+	const el = ac.el;
+	const w = ac.widget || el._dbtagsWidget || null;
+	let cur = "";
+	try {
+		cur = w && w.value != null ? String(w.value) : String(el.value || "");
+	} catch (e) { cur = String(el.value || ""); }
+	const res = removePromptTrigger(cur, trig);
+	if (res.removed) writePromptACValue(ac, res.text);
+	return { removed: res.removed, target: "prompt" };
+}
+
 /* ---- v0.6.0 LoRA favorites (starred first) ---- */
 function loraFavKey(it) {
 	return "id:" + ((it && (it.id || it.file)) || "");
@@ -8478,7 +8550,8 @@ class LoraDock {
 			if (idx >= 0) entries.splice(idx, 1);
 			writeLoraSlots(node, entries);
 			this.activeSlot = entries.length ? Math.min(idx + 1, entries.length) : null;
-			showLoraToast(`已关闭 ${it.name}`);
+			const rm = removeTriggerFromPrompt(it.trigger || it.name || "");
+			showLoraToast(`已关闭 ${it.name}${rm.removed ? " · 已移除触发词" : ""}`);
 			return;
 		}
 		// native single-slot node: no sentinel option -> 0/0 bypass, save strengths
@@ -8490,7 +8563,8 @@ class LoraDock {
 		const { slots } = this.getTargetState();
 		const next = slots.find((sl) => sl.index !== slot.index && loraSlotActive(sl));
 		this.activeSlot = next ? next.index : null;
-		showLoraToast(`已关闭 ${it.name}`);
+		const rm = removeTriggerFromPrompt(it.trigger || it.name || "");
+		showLoraToast(`已关闭 ${it.name}${rm.removed ? " · 已移除触发词" : ""}`);
 	}
 
 	activateItem(it, ver, opts = {}) {
