@@ -17,7 +17,7 @@ store actually changes (rebuild -> users re-fetch ~25MB by design); bump
 ASSET_V for any CSS/theming change (only ~66KB). Pure-js fixes need neither
 (ComfyUI serves this file itself with ETag/Last-Modified). */
 const DATA_V = "v0.4.7e";
-const ASSET_V = "a63";
+const ASSET_V = "a64";
 /* v0.5: image-POOL cache generation, decoupled from DATA_V (index).
    Every /dbtags/image URL carries &v=<IMG_V>; bump when the packs
    change (re-cuts, install-fixes, cache pollution) - pack refreshes
@@ -8289,13 +8289,10 @@ class LoraDock {
 		]);
 
 		this.list = $el("div.dbtags-ac-loradock-list");
-		this.hint = $el("div.dbtags-ac-loradock-hint.dbtags-ac-loradock-foot", {
-			textContent: LORA_DOCK_HINT,
-		});
 		this.resizeHandle = $el("div.dbtags-ac-loradock-resize", {
 			title: "拖动调整窗口大小",
 		});
-		this.panel.append(this.head, this.search, this.filterRow, this.warnEl, this.toolRow, this.list, this.hint, this.resizeHandle);
+		this.panel.append(this.head, this.search, this.filterRow, this.warnEl, this.toolRow, this.list, this.resizeHandle);
 		this.applyTileSize();
 		this.refreshBindUI();
 

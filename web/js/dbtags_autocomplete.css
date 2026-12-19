@@ -2423,15 +2423,6 @@ button.dbtags-ac-ip-chip {
 	font-family: inherit;
 	font-size: 11px;
 }
-.dbtags-ac-loradock-hint {
-	flex: 1;
-	min-width: 0;
-	color: var(--dbtags-ac-sub);
-	font-size: 10px;
-	white-space: nowrap;
-	overflow: hidden;
-	text-overflow: ellipsis;
-}
 .dbtags-ac-loradock-list {
 	flex: 1 1 auto;
 	min-height: 90px;
@@ -2441,6 +2432,24 @@ button.dbtags-ac-ip-chip {
 	flex-direction: column;
 	gap: 4px;
 	padding: 6px 8px 7px;
+}
+.dbtags-ac-loradock-list::-webkit-scrollbar {
+	width: 12px;
+}
+.dbtags-ac-loradock-list::-webkit-scrollbar-track {
+	background: rgba(127, 127, 127, 0.12);
+	border-radius: 6px;
+}
+.dbtags-ac-loradock-list::-webkit-scrollbar-thumb {
+	background: var(--dbtags-ac-border);
+	border-radius: 6px;
+	border: 1px solid transparent;
+	background-clip: padding-box;
+}
+.dbtags-ac-loradock-list::-webkit-scrollbar-thumb:hover {
+	background: var(--dbtags-ac-highlight);
+	border: 1px solid transparent;
+	background-clip: padding-box;
 }
 .dbtags-ac-loradock-listhint {
 	font-size: 10px;
@@ -2522,13 +2531,6 @@ button.dbtags-ac-ip-chip {
 	text-align: center;
 	color: var(--dbtags-ac-sub);
 	font-size: 11px;
-}
-.dbtags-ac-loradock-foot {
-	flex: none;
-	padding: 5px 9px 6px;
-	border-top: 1px solid var(--dbtags-ac-border);
-	text-align: center;
-	font-size: 10px;
 }
 .dbtags-ac-lora-actions {
 	display: flex;
