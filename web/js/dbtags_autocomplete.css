@@ -2731,6 +2731,60 @@ button.dbtags-ac-lora-apply {
 	background: var(--dbtags-ac-selected, rgba(127, 127, 127, 0.12));
 }
 
+/* v0.6.0 hover big preview card (tiles + rows); pointer-events none so it
+   never steals hover/click and sits beside the dock panel */
+.dbtags-ac-loradock-hovercard {
+	position: fixed;
+	z-index: 10012;
+	display: none;
+	flex-direction: column;
+	width: max-content;
+	max-width: min(46vw, 460px);
+	border: 1px solid var(--dbtags-ac-border);
+	border-radius: 8px;
+	overflow: hidden;
+	background: rgba(var(--dbtags-ac-bg-rgb), var(--dbtags-ac-alpha, 0.98));
+	color: var(--dbtags-ac-text);
+	box-shadow: 0 14px 40px rgba(0, 0, 0, 0.45);
+	font-family: var(--dbtags-ac-family);
+	pointer-events: none;
+	user-select: none;
+}
+.dbtags-ac-loradock-hoverimg {
+	display: block;
+	width: auto;
+	height: auto;
+	max-width: min(46vw, 460px);
+	max-height: min(76vh, 660px);
+	object-fit: contain;
+	background: rgba(127, 127, 127, 0.12);
+}
+.dbtags-ac-loradock-hovercap {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 10px;
+	min-width: 0;
+	padding: 5px 8px;
+	border-top: 1px solid var(--dbtags-ac-border);
+	font-size: 11px;
+	line-height: 1.3;
+}
+.dbtags-ac-loradock-hovername {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-weight: 600;
+}
+.dbtags-ac-loradock-hovertag {
+	flex: none;
+	font-size: 10px;
+	color: var(--dbtags-ac-sub);
+	white-space: nowrap;
+}
+
 .dbtags-ac-loradock.is-dragging,
 .dbtags-ac-loradock.is-resizing {
 	user-select: none;

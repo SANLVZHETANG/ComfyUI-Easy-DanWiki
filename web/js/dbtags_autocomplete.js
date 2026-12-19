@@ -17,7 +17,7 @@ store actually changes (rebuild -> users re-fetch ~25MB by design); bump
 ASSET_V for any CSS/theming change (only ~66KB). Pure-js fixes need neither
 (ComfyUI serves this file itself with ETag/Last-Modified). */
 const DATA_V = "v0.4.7e";
-const ASSET_V = "a58";
+const ASSET_V = "a59";
 /* v0.5: image-POOL cache generation, decoupled from DATA_V (index).
    Every /dbtags/image URL carries &v=<IMG_V>; bump when the packs
    change (re-cuts, install-fixes, cache pollution) - pack refreshes
@@ -7991,6 +7991,13 @@ class LoraDock {
 		this.open = false;
 		this.items = [];
 		this.hover = null;
+		this._hoverCard = null;
+		this._hoverImg = null;
+		this._hoverName = null;
+		this._hoverTag = null;
+		this._hoverLora = null;
+		this._hoverUrl = "";
+		this._hoverAnchor = null;
 		this.view = Config.get("loraDockView", "tiles") === "list" ? "list" : "tiles";
 		this.activeSlot = null;
 		this._savedStrength = {};
@@ -8184,6 +8191,7 @@ class LoraDock {
 		this._wireResize();
 		this._onWinResize = () => {
 			this.closeEpochMenu();
+			this.hideHoverPreview();
 			this.setSize(this._w, this._h);
 			this.setPos(this._x, this._y);
 			this.setTabPos(this._tabX, this._tabY);
@@ -8207,6 +8215,8 @@ class LoraDock {
 			if (e.key === "Escape" && this.open) this.collapse(true);
 		};
 		document.addEventListener("keydown", this._onKey, true);
+		this.list.addEventListener("scroll", () => this.hideHoverPreview(), { passive: true });
+		this.list.addEventListener("mouseleave", () => this.hideHoverPreview());
 		if (Config.get("loraDock.open", "false") === "true") this.expand(false);
 		else this.collapse(false, true);
 		this._timer = setInterval(() => this.syncTarget(), 350);
@@ -8300,6 +8310,7 @@ class LoraDock {
 			if (e.target?.closest?.("button, input, select, a, textarea")) return;
 			e.preventDefault();
 			e.stopPropagation();
+			this.hideHoverPreview();
 			const sx = e.clientX, sy = e.clientY;
 			const ox = this._x, oy = this._y;
 			let moved = false;
@@ -8334,6 +8345,7 @@ class LoraDock {
 			if (e.button != null && e.button !== 0) return;
 			e.preventDefault();
 			e.stopPropagation();
+			this.hideHoverPreview();
 			const sx = e.clientX, sy = e.clientY;
 			const ow = this._w, oh = this._h;
 			const prevSelect = document.body.style.userSelect;
@@ -8373,6 +8385,7 @@ class LoraDock {
 
 	collapse(manual = true, silent = false) {
 		this.closeEpochMenu();
+		this.hideHoverPreview();
 		this.open = false;
 		if (manual) {
 			this._autoOpened = false;
@@ -8430,8 +8443,8 @@ class LoraDock {
 		if (!this.panel) return;
 		this.renderList();
 		const cur = this.currentTargetLora();
-		if (cur) this.showPreview(cur);
-		else if (!this.hover) this.showPreview(this.filtered()[0] || null);
+		if (cur) this.showPreview(cur, { card: false });
+		else if (!this.hover) this.showPreview(this.filtered()[0] || null, { card: false });
 	}
 
 	filtered() {
@@ -8525,6 +8538,7 @@ class LoraDock {
 
 	openEpochMenu(it, anchor) {
 		this.closeEpochMenu();
+		this.hideHoverPreview();
 		if (!it || !anchor) return;
 		const versions = it.versions || [];
 		if (versions.length < 2) return;
@@ -8673,6 +8687,7 @@ class LoraDock {
 
 	renderList() {
 		this.closeEpochMenu();
+		this.hideHoverPreview();
 		if (!this.list) return;
 		this.list.classList.toggle("is-tiles", this.view === "tiles");
 		if (this.tileRow) this.tileRow.style.display = this.view === "tiles" ? "" : "none";
@@ -8686,7 +8701,7 @@ class LoraDock {
 			this.list.append($el("div.dbtags-ac-loradock-empty", {
 				textContent: this.items.length ? "没有匹配的 LoRA" : "models/loras 里没有 LoRA",
 			}));
-			if (!this.hover) this.showPreview(null);
+			if (!this.hover) this.showPreview(null, { card: false });
 			return;
 		}
 		this.list.append($el("div.dbtags-ac-loradock-listhint", {
@@ -8773,7 +8788,8 @@ class LoraDock {
 					$el("div.dbtags-ac-loradock-tile-name", { textContent: it.name }),
 					subEl,
 				);
-				tile.onmouseenter = () => this.showPreview(it);
+				tile.onmouseenter = (e) => this.showPreview(it, { anchor: e.currentTarget });
+				tile.onmouseleave = () => this.hideHoverPreview();
 				tile.onclick = () => {
 					const pv = this.preferredVersion(it, node);
 					this.activateItem(it, pv || { file: it.file, epoch: it.epoch });
@@ -8853,7 +8869,8 @@ class LoraDock {
 				verSel.onpointerdown = (e) => e.stopPropagation();
 				row.append(verSel);
 			}
-			row.onmouseenter = () => this.showPreview(it);
+			row.onmouseenter = (e) => this.showPreview(it, { anchor: e.currentTarget });
+			row.onmouseleave = () => this.hideHoverPreview();
 			row.onclick = () => {
 				const verFile = verSel ? verSel.value : it.file;
 				const ver = (it.versions || []).find((v) => v.file === verFile)
@@ -8993,8 +9010,80 @@ class LoraDock {
 		this.showPreview(it);
 	}
 
-	showPreview(lora) {
+	showPreview(lora, opts = {}) {
 		this.hover = lora || null;
+		if (opts.card === false) return;
+		this.showHoverPreview(lora, opts.anchor || null);
+	}
+
+	hideHoverPreview() {
+		this._hoverLora = null;
+		this._hoverAnchor = null;
+		if (this._hoverCard) this._hoverCard.style.display = "none";
+	}
+
+	showHoverPreview(lora, anchor = null) {
+		if (!this.open || !lora || !lora.preview) {
+			this.hideHoverPreview();
+			return;
+		}
+		const url = loraPreviewUrl(lora);
+		if (!url) {
+			this.hideHoverPreview();
+			return;
+		}
+		if (!this._hoverCard) {
+			this._hoverImg = $el("img.dbtags-ac-loradock-hoverimg", { alt: "" });
+			this._hoverName = $el("span.dbtags-ac-loradock-hovername");
+			this._hoverTag = $el("span.dbtags-ac-loradock-hovertag");
+			this._hoverCard = $el("div.dbtags-ac-loradock-hovercard", {}, [
+				this._hoverImg,
+				$el("div.dbtags-ac-loradock-hovercap", {}, [this._hoverName, this._hoverTag]),
+			]);
+			this._hoverImg.onerror = () => {
+				if (this._hoverCard) this._hoverCard.style.display = "none";
+			};
+			this._hoverImg.onload = () => {
+				if (this._hoverLora && this._hoverCard) this.positionHoverPreview();
+			};
+			document.body.append(this._hoverCard);
+		}
+		if (anchor) this._hoverAnchor = anchor;
+		if (this._hoverUrl !== url) {
+			this._hoverUrl = url;
+			this._hoverImg.src = url;
+		}
+		this._hoverLora = lora;
+		this._hoverName.textContent = lora.name || "";
+		this._hoverName.title = lora.name || "";
+		this._hoverTag.textContent = lora.epoch != null ? `e${lora.epoch} 预览` : "预览";
+		this._hoverCard.style.display = "flex";
+		this.positionHoverPreview();
+	}
+
+	positionHoverPreview() {
+		const card = this._hoverCard;
+		if (!card || card.style.display === "none" || !this.panel) return;
+		const cw = card.offsetWidth || 320;
+		const ch = card.offsetHeight || 420;
+		const gap = 10;
+		const pr = this.panel.getBoundingClientRect();
+		const vw = window.innerWidth;
+		const vh = window.innerHeight;
+		const rightSide = pr.right + gap;
+		const leftSide = pr.left - cw - gap;
+		let left;
+		if (rightSide + cw <= vw - 8) left = rightSide;
+		else if (leftSide >= 8) left = leftSide;
+		else left = Math.max(8, Math.min(vw - cw - 8, leftSide >= rightSide ? leftSide : rightSide));
+		let top = pr.top + 44;
+		if (this._hoverAnchor && this._hoverAnchor.isConnected) {
+			const ar = this._hoverAnchor.getBoundingClientRect();
+			top = ar.top - 6;
+		}
+		top = Math.max(8, Math.min(vh - ch - 8, top));
+		card.style.left = Math.round(left) + "px";
+		card.style.top = Math.round(top) + "px";
 	}
 
 	setHint(text) {
@@ -9056,17 +9145,22 @@ class LoraDock {
 		}
 		if (changed || !this.hover) {
 			const cur = this.currentTargetLora();
-			if (cur) this.showPreview(cur);
-			else if (!this.hover) this.showPreview(this.filtered()[0] || null);
+			if (cur) this.showPreview(cur, { card: false });
+			else if (!this.hover) this.showPreview(this.filtered()[0] || null, { card: false });
 		}
 	}
 
 	destroy() {
 		this.closeEpochMenu();
+		this.hideHoverPreview();
 		clearInterval(this._timer);
 		clearTimeout(this._hintTimer);
 		document.removeEventListener("keydown", this._onKey, true);
 		window.removeEventListener("resize", this._onWinResize);
+		if (this._hoverCard) {
+			try { this._hoverCard.remove(); } catch (e) { void 0; }
+			this._hoverCard = null;
+		}
 		this.tab.remove();
 		this.panel.remove();
 	}
