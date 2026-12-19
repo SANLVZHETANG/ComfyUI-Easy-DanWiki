@@ -1403,10 +1403,16 @@ function insertTextOrCopy(text) {
 		? _lastPromptAC
 		: (_activeAC && _activeAC.el && _activeAC.el.isConnected ? _activeAC : null);
 	if (ac) {
+		const held = suppressPromptAC(ac.widget, ac.el, 250);
 		try {
 			ac.insertWikiTag(text);
+			releasePromptAC(held);
+			try { ac.dismiss?.(); } catch (e) { void 0; }
 			return "inserted";
-		} catch (e) { /* fall through to copy */ }
+		} catch (e) {
+			releasePromptAC(held);
+			/* fall through to copy */
+		}
 	}
 	copyText(text);
 	return "copied";
@@ -1996,7 +2002,21 @@ function resolveBoundPrompt() {
 	};
 }
 
+function suppressPromptAC(widget, el, ms = 250) {
+	const ac = (el && el._dbtagsAC) || (widget && widget._dbtagsAC) || null;
+	if (!ac) return null;
+	ac._dbtagsSuppress = (ac._dbtagsSuppress || 0) + 1;
+	ac._dbtagsSuppressUntil = performance.now() + ms;
+	return ac;
+}
+
+function releasePromptAC(ac) {
+	if (!ac) return;
+	ac._dbtagsSuppress = Math.max(0, (ac._dbtagsSuppress || 1) - 1);
+}
+
 function writePromptWidget(b, text) {
+	const held = suppressPromptAC(b.widget, b.el, 250);
 	try {
 		b.widget.value = text;
 		b.widget.callback?.(text, app?.canvas, b.node);
@@ -2010,6 +2030,8 @@ function writePromptWidget(b, text) {
 		}
 	} catch (e) { void 0; }
 	try { app?.graph?.setDirtyCanvas?.(true, true); } catch (e) { void 0; }
+	releasePromptAC(held);
+	try { held?.dismiss?.(); } catch (e) { void 0; }
 }
 
 function insertTriggerIntoBound(text) {
@@ -2065,6 +2087,7 @@ function writePromptACValue(ac, next) {
 	const el = ac?.el;
 	if (!el || !el.isConnected) return false;
 	const w = ac.widget || el._dbtagsWidget || null;
+	const held = suppressPromptAC(w, el, 250);
 	try {
 		if (w) {
 			w.value = next;
@@ -2077,6 +2100,8 @@ function writePromptACValue(ac, next) {
 		el.dispatchEvent(new Event("change", { bubbles: true }));
 	} catch (e) { void 0; }
 	try { app?.graph?.setDirtyCanvas?.(true, true); } catch (e) { void 0; }
+	releasePromptAC(held);
+	try { ac.dismiss?.(); } catch (e) { void 0; }
 	return true;
 }
 
@@ -2421,8 +2446,16 @@ class DBTagsAutoComplete {
 		// 'input' covers IME composition commits (Chinese/Japanese via key="Process"
 		// never reach #onKeyUp), paste, cut, drag-drop and autocorrect; the explicit
 		// compositionend guarantees the final committed text re-runs the search.
-		this._hInput = () => this.#scheduleUpdate();
-		this._hComposition = () => this.#scheduleUpdate();
+		this._dbtagsSuppress = 0;
+		this._dbtagsSuppressUntil = 0;
+		this._hInput = () => {
+			if (this._dbtagsSuppress || performance.now() < this._dbtagsSuppressUntil) return;
+			this.#scheduleUpdate();
+		};
+		this._hComposition = () => {
+			if (this._dbtagsSuppress || performance.now() < this._dbtagsSuppressUntil) return;
+			this.#scheduleUpdate();
+		};
 		this.el.addEventListener("keydown", this._hKeydown);
 		this.el.addEventListener("keyup", this._hKeyup);
 		this.el.addEventListener("input", this._hInput);
@@ -2430,6 +2463,12 @@ class DBTagsAutoComplete {
 		this.el.addEventListener("click", this._hClick);
 		this.el.addEventListener("blur", this._hBlur);
 		document.addEventListener("mousedown", this._hDocDown);
+	}
+
+	/* programmatic prompt edits (LoRA trigger add/remove) must not leave or
+		   reopen the tag completion popup */
+	dismiss() {
+		this.#hide();
 	}
 
 	destroy() {
