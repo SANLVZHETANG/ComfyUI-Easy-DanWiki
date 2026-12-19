@@ -6,7 +6,7 @@ nodes.LoraLoaderModelOnly.load_lora_model_only(...) using one native loader
 instance per slot (same native caching / metadata handling / model-family
 behavior as chaining native LoRA model loaders). No custom tensor/model code.
 
-The number of usable slots is the node's `slot_count` (1..10, default 6);
+The number of usable slots is the node's `slot_count` (1..16, auto-managed);
 extra slot widgets stay hidden in the frontend and are skipped. Slot 1 keeps
 the native input names (lora_name / strength_model); slots 2..N are optional.
 The sentinel 「（不使用）」 skips a slot. Native nodes and old workflows are
@@ -17,8 +17,8 @@ import folder_paths
 import nodes
 
 LORA_NONE = "（不使用）"
-LORA_MAX_SLOTS = 10
-LORA_DEFAULT_SLOTS = 6
+LORA_MAX_SLOTS = 16
+LORA_DEFAULT_SLOTS = 1
 
 
 class EasyDanWikiLoraLoader(nodes.LoraLoaderModelOnly):
@@ -26,7 +26,7 @@ class EasyDanWikiLoraLoader(nodes.LoraLoaderModelOnly):
     DESCRIPTION = (
         "ComfyUI-Easy-DanWiki 仅模型多槽位 LoRA 加载器：每个槽位调用原生 "
         "LoraLoaderModelOnly 的加载方法；槽位数可在节点或悬浮面板调整"
-        f"（1-{LORA_MAX_SLOTS}，默认 {LORA_DEFAULT_SLOTS}），不修改 CLIP 强度。"
+        f"（1-{LORA_MAX_SLOTS}，自动维护），不修改 CLIP 强度。"
     )
     SEARCH_ALIASES = ["lora", "load lora", "apply lora", "lora loader",
                       "model only lora", "multiple lora", "multi lora",
@@ -50,7 +50,7 @@ class EasyDanWikiLoraLoader(nodes.LoraLoaderModelOnly):
         optional = {
             "slot_count": ("INT", {
                 "default": LORA_DEFAULT_SLOTS, "min": 1, "max": LORA_MAX_SLOTS,
-                "step": 1, "tooltip": "可用槽位数量（1-10）；多余槽位在面板中隐藏。",
+                "step": 1, "tooltip": "可用槽位数量（1-16，自动维护：已用+1 spare）；多余槽位在面板中隐藏。",
             }),
         }
         for i in range(2, LORA_MAX_SLOTS + 1):

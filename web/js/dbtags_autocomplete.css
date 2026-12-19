@@ -2724,3 +2724,28 @@ button.dbtags-ac-lora-apply {
 	font-size: 10px;
 	color: var(--dbtags-ac-sub);
 }
+
+.dbtags-ac-loradock-tilesize-btn {
+	flex: none;
+	width: 26px;
+	height: 20px;
+	padding: 0;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	border: 1px solid var(--dbtags-ac-border);
+	border-radius: 4px;
+	background: var(--dbtags-ac-bg2);
+	color: var(--dbtags-ac-text);
+	font-family: inherit;
+	font-size: 10px;
+	line-height: 1;
+	cursor: pointer;
+}
+.dbtags-ac-loradock-tilesize-btn:hover:not(:disabled) {
+	background: rgba(127, 127, 127, 0.20);
+}
+.dbtags-ac-loradock-tilesize-btn:disabled {
+	opacity: 0.35;
+	cursor: default;
+}
