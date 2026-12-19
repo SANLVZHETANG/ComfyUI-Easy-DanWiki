@@ -2202,34 +2202,45 @@ button.dbtags-ac-ip-chip {
 /* ================= v0.6.0 collapsible PS-like LoRA dock ================= */
 .dbtags-ac-loradock-tab {
 	position: fixed;
-	right: 14px;
-	top: 42%;
 	z-index: 10009;
-	display: flex;
+	display: inline-flex;
 	align-items: center;
 	justify-content: center;
-	padding: 6px 11px;
-	border-radius: 999px;
+	gap: 6px;
+	min-width: 84px;
+	height: 38px;
+	padding: 0 15px;
+	border-radius: 12px;
 	border: 1px solid var(--dbtags-ac-border);
-	background: rgba(var(--dbtags-ac-bg-rgb), var(--dbtags-ac-alpha));
+	background: linear-gradient(180deg,
+		rgba(var(--dbtags-ac-bg-rgb), var(--dbtags-ac-alpha)),
+		rgba(var(--dbtags-ac-bg2-rgb), var(--dbtags-ac-alpha)));
 	color: var(--dbtags-ac-text);
-	box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+	box-shadow: 0 6px 18px rgba(0, 0, 0, 0.30), inset 0 1px 0 rgba(255, 255, 255, 0.25);
 	font-family: var(--dbtags-ac-family);
-	font-size: 12px;
+	font-size: 13px;
 	line-height: 1.2;
-	font-weight: 600;
-	cursor: pointer;
+	font-weight: 700;
+	letter-spacing: 0.3px;
+	cursor: grab;
 	user-select: none;
+	touch-action: none;
 	backdrop-filter: blur(4px);
-	transition: transform 0.12s ease, box-shadow 0.12s ease;
+	transition: transform 0.12s ease, box-shadow 0.12s ease, opacity 0.12s ease;
 }
 .dbtags-ac-loradock-tab:hover {
-	transform: translateY(-1px);
-	box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+	transform: translateY(-2px);
+	box-shadow: 0 8px 22px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.3);
+}
+.dbtags-ac-loradock-tab.is-dragging {
+	cursor: grabbing;
+	transform: none;
+	opacity: 0.92;
 }
 .dbtags-ac-loradock-tab::before {
 	content: "◈";
-	margin-right: 5px;
+	font-size: 15px;
+	margin-right: 0;
 	color: var(--dbtags-ac-highlight);
 }
 .dbtags-ac-loradock {

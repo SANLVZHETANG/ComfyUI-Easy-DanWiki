@@ -17,7 +17,7 @@ store actually changes (rebuild -> users re-fetch ~25MB by design); bump
 ASSET_V for any CSS/theming change (only ~66KB). Pure-js fixes need neither
 (ComfyUI serves this file itself with ETag/Last-Modified). */
 const DATA_V = "v0.4.7e";
-const ASSET_V = "a56";
+const ASSET_V = "a57";
 /* v0.5: image-POOL cache generation, decoupled from DATA_V (index).
    Every /dbtags/image URL carries &v=<IMG_V>; bump when the packs
    change (re-cuts, install-fixes, cache pollution) - pack refreshes
@@ -7965,7 +7965,13 @@ class LoraDock {
 			textContent: "LoRA",
 			title: "LoRA 快速加载（Ctrl+Alt+L）点击展开",
 		});
-		this.tab.onclick = () => this.toggle(true);
+		this.tab.onclick = () => {
+			if (this._skipTabClick) {
+				this._skipTabClick = false;
+				return;
+			}
+			this.toggle(true);
+		};
 
 		// expanded panel
 		this.panel = $el("div.dbtags-ac-loradock");
@@ -8125,9 +8131,15 @@ class LoraDock {
 			Number.isFinite(py) && py > 0 ? py : 84,
 		);
 		document.body.append(this.tab, this.panel);
+		const tx = parseFloat(Config.get("loraDock.tabX", ""));
+		const ty = parseFloat(Config.get("loraDock.tabY", ""));
+		const defTX = Math.max(8, window.innerWidth - (this.tab.offsetWidth || 84) - 14);
+		const defTY = Math.max(8, window.innerHeight * 0.42 - (this.tab.offsetHeight || 38) / 2);
+		this.setTabPos(Number.isFinite(tx) ? tx : defTX, Number.isFinite(ty) ? ty : defTY);
 		this._wireDrag();
+		this._wireTabDrag();
 		this._wireResize();
-		this._onWinResize = () => { this.setSize(this._w, this._h); this.setPos(this._x, this._y); };
+		this._onWinResize = () => { this.setSize(this._w, this._h); this.setPos(this._x, this._y); this.setTabPos(this._tabX, this._tabY); };
 		window.addEventListener("resize", this._onWinResize);
 
 		this._onKey = (e) => {
@@ -8158,6 +8170,63 @@ class LoraDock {
 			this.panel.style.width = this._w + "px";
 			this.panel.style.height = this._h + "px";
 		}
+	}
+
+	setTabPos(x, y) {
+		const w = this.tab?.offsetWidth || 84;
+		const h = this.tab?.offsetHeight || 38;
+		const maxX = Math.max(4, window.innerWidth - w - 4);
+		const maxY = Math.max(4, window.innerHeight - h - 4);
+		this._tabX = Math.max(4, Math.min(maxX, Number.isFinite(x) ? x : 4));
+		this._tabY = Math.max(4, Math.min(maxY, Number.isFinite(y) ? y : 4));
+		if (this.tab) {
+			this.tab.style.left = this._tabX + "px";
+			this.tab.style.top = this._tabY + "px";
+		}
+	}
+
+	_wireTabDrag() {
+		this.tab.addEventListener("pointerdown", (e) => {
+			if (e.button != null && e.button !== 0) return;
+			e.preventDefault();
+			e.stopPropagation();
+			const sx = e.clientX, sy = e.clientY;
+			const ox = this._tabX, oy = this._tabY;
+			let moved = false;
+			const prevSelect = document.body.style.userSelect;
+			document.body.style.userSelect = "none";
+			this.tab.classList.add("is-dragging");
+			try { this.tab.setPointerCapture(e.pointerId); } catch (err) { void 0; }
+			const onMove = (ev) => {
+				ev.preventDefault();
+				ev.stopPropagation();
+				const dx = ev.clientX - sx, dy = ev.clientY - sy;
+				if (Math.abs(dx) + Math.abs(dy) > 3) moved = true;
+				if (!moved) return;
+				this.setTabPos(ox + dx, oy + dy);
+			};
+			const onUp = (ev) => {
+				ev.preventDefault();
+				ev.stopPropagation();
+				this.tab.removeEventListener("pointermove", onMove);
+				this.tab.removeEventListener("pointerup", onUp);
+				this.tab.removeEventListener("pointercancel", onUp);
+				try { this.tab.releasePointerCapture?.(e.pointerId); } catch (err) { void 0; }
+				document.body.style.userSelect = prevSelect;
+				this.tab.classList.remove("is-dragging");
+				if (moved) {
+					Config.set("loraDock.tabX", String(Math.round(this._tabX)));
+					Config.set("loraDock.tabY", String(Math.round(this._tabY)));
+				} else {
+					this.toggle(true);
+				}
+				this._skipTabClick = true;
+				setTimeout(() => { this._skipTabClick = false; }, 80);
+			};
+			this.tab.addEventListener("pointermove", onMove);
+			this.tab.addEventListener("pointerup", onUp);
+			this.tab.addEventListener("pointercancel", onUp);
+		});
 	}
 
 	setPos(x, y) {
