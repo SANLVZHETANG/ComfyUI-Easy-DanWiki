@@ -2510,7 +2510,8 @@ button.dbtags-ac-lora-apply {
 }
 .dbtags-ac-loradock-list.is-tiles {
 	display: grid;
-	grid-template-columns: repeat(auto-fill, minmax(var(--dbtags-ac-loradock-tile-size, 104px), 1fr));
+	grid-template-columns: repeat(auto-fill, var(--dbtags-ac-loradock-tile-size, 104px));
+	justify-content: start;
 	gap: 6px;
 	align-content: start;
 }
