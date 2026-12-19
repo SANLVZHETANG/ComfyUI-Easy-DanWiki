@@ -43,7 +43,9 @@
 }
 :root.dbtags-theme-retro-apple .dbtags-ac-list,
 :root.dbtags-theme-retro-apple .dbtags-ac-panel,
-:root.dbtags-theme-retro-apple .dbtags-ac-hud,
+:root.dbtags-theme-retro-apple .dbtags-ac-hud ,
+:root.dbtags-theme-retro-apple .dbtags-ac-loradock ,
+:root.dbtags-theme-retro-apple .dbtags-ac-loradock-tab ,
 :root.dbtags-theme-retro-apple .dbtags-ac-imgcard {
 	border: 1px solid var(--dbtags-ac-border);
 	border-radius: 0;
@@ -80,7 +82,8 @@
 :root.dbtags-theme-retro-apple .dbtags-ac-link {
 	text-decoration: underline dotted;
 }
-:root.dbtags-theme-retro-apple .dbtags-ac-hud-img {
+:root.dbtags-theme-retro-apple .dbtags-ac-hud-img ,
+:root.dbtags-theme-retro-apple .dbtags-ac-loradock-prev-wrap {
 	align-self: center;
 	max-width: 100%;
 	max-height: min(240px, 36vh);
@@ -117,7 +120,9 @@
 }
 :root.dbtags-theme-winxp .dbtags-ac-list,
 :root.dbtags-theme-winxp .dbtags-ac-panel,
-:root.dbtags-theme-winxp .dbtags-ac-hud,
+:root.dbtags-theme-winxp .dbtags-ac-hud ,
+:root.dbtags-theme-winxp .dbtags-ac-loradock ,
+:root.dbtags-theme-winxp .dbtags-ac-loradock-tab ,
 :root.dbtags-theme-winxp .dbtags-ac-imgcard {
 	border: 1px solid #7a9cd3;
 	border-radius: 4px;
@@ -170,7 +175,9 @@
 }
 :root.dbtags-theme-winxp-olive .dbtags-ac-list,
 :root.dbtags-theme-winxp-olive .dbtags-ac-panel,
-:root.dbtags-theme-winxp-olive .dbtags-ac-hud,
+:root.dbtags-theme-winxp-olive .dbtags-ac-hud ,
+:root.dbtags-theme-winxp-olive .dbtags-ac-loradock ,
+:root.dbtags-theme-winxp-olive .dbtags-ac-loradock-tab ,
 :root.dbtags-theme-winxp-olive .dbtags-ac-imgcard {
 	border: 1px solid #8aa552;
 	border-radius: 4px;
@@ -219,7 +226,9 @@
 }
 :root.dbtags-theme-winxp-silver .dbtags-ac-list,
 :root.dbtags-theme-winxp-silver .dbtags-ac-panel,
-:root.dbtags-theme-winxp-silver .dbtags-ac-hud,
+:root.dbtags-theme-winxp-silver .dbtags-ac-hud ,
+:root.dbtags-theme-winxp-silver .dbtags-ac-loradock ,
+:root.dbtags-theme-winxp-silver .dbtags-ac-loradock-tab ,
 :root.dbtags-theme-winxp-silver .dbtags-ac-imgcard {
 	border: 1px solid #9caec2;
 	border-radius: 4px;
@@ -268,7 +277,9 @@
 }
 :root.dbtags-theme-winxp-classic .dbtags-ac-list,
 :root.dbtags-theme-winxp-classic .dbtags-ac-panel,
-:root.dbtags-theme-winxp-classic .dbtags-ac-hud,
+:root.dbtags-theme-winxp-classic .dbtags-ac-hud ,
+:root.dbtags-theme-winxp-classic .dbtags-ac-loradock ,
+:root.dbtags-theme-winxp-classic .dbtags-ac-loradock-tab ,
 :root.dbtags-theme-winxp-classic .dbtags-ac-imgcard {
 	border: 2px solid;
 	border-color: #ffffff #404040 #404040 #ffffff;
@@ -320,7 +331,9 @@
 }
 :root.dbtags-theme-modern .dbtags-ac-list,
 :root.dbtags-theme-modern .dbtags-ac-panel,
-:root.dbtags-theme-modern .dbtags-ac-hud,
+:root.dbtags-theme-modern .dbtags-ac-hud ,
+:root.dbtags-theme-modern .dbtags-ac-loradock ,
+:root.dbtags-theme-modern .dbtags-ac-loradock-tab ,
 :root.dbtags-theme-modern .dbtags-ac-imgcard,
 :root.dbtags-theme-modern .dbtags-ac-styler {
 	border-radius: 8px;
@@ -360,7 +373,9 @@
 }
 :root.dbtags-theme-modern-dark .dbtags-ac-list,
 :root.dbtags-theme-modern-dark .dbtags-ac-panel,
-:root.dbtags-theme-modern-dark .dbtags-ac-hud,
+:root.dbtags-theme-modern-dark .dbtags-ac-hud ,
+:root.dbtags-theme-modern-dark .dbtags-ac-loradock ,
+:root.dbtags-theme-modern-dark .dbtags-ac-loradock-tab ,
 :root.dbtags-theme-modern-dark .dbtags-ac-imgcard,
 :root.dbtags-theme-modern-dark .dbtags-ac-styler {
 	border-radius: 8px;
@@ -398,7 +413,9 @@
 }
 :root.dbtags-theme-eye-care .dbtags-ac-list,
 :root.dbtags-theme-eye-care .dbtags-ac-panel,
-:root.dbtags-theme-eye-care .dbtags-ac-hud,
+:root.dbtags-theme-eye-care .dbtags-ac-hud ,
+:root.dbtags-theme-eye-care .dbtags-ac-loradock ,
+:root.dbtags-theme-eye-care .dbtags-ac-loradock-tab ,
 :root.dbtags-theme-eye-care .dbtags-ac-imgcard,
 :root.dbtags-theme-eye-care .dbtags-ac-styler {
 	border-radius: 6px;
@@ -439,7 +456,9 @@
 }
 :root.dbtags-theme-eye-care-dark .dbtags-ac-list,
 :root.dbtags-theme-eye-care-dark .dbtags-ac-panel,
-:root.dbtags-theme-eye-care-dark .dbtags-ac-hud,
+:root.dbtags-theme-eye-care-dark .dbtags-ac-hud ,
+:root.dbtags-theme-eye-care-dark .dbtags-ac-loradock ,
+:root.dbtags-theme-eye-care-dark .dbtags-ac-loradock-tab ,
 :root.dbtags-theme-eye-care-dark .dbtags-ac-imgcard,
 :root.dbtags-theme-eye-care-dark .dbtags-ac-styler {
 	border-radius: 6px;
@@ -480,7 +499,9 @@
 }
 :root.dbtags-theme-nord .dbtags-ac-list,
 :root.dbtags-theme-nord .dbtags-ac-panel,
-:root.dbtags-theme-nord .dbtags-ac-hud,
+:root.dbtags-theme-nord .dbtags-ac-hud ,
+:root.dbtags-theme-nord .dbtags-ac-loradock ,
+:root.dbtags-theme-nord .dbtags-ac-loradock-tab ,
 :root.dbtags-theme-nord .dbtags-ac-imgcard {
 	border: 1px solid var(--dbtags-ac-border);
 	border-radius: 8px;
@@ -521,7 +542,9 @@
 }
 :root.dbtags-theme-solarized .dbtags-ac-list,
 :root.dbtags-theme-solarized .dbtags-ac-panel,
-:root.dbtags-theme-solarized .dbtags-ac-hud,
+:root.dbtags-theme-solarized .dbtags-ac-hud ,
+:root.dbtags-theme-solarized .dbtags-ac-loradock ,
+:root.dbtags-theme-solarized .dbtags-ac-loradock-tab ,
 :root.dbtags-theme-solarized .dbtags-ac-imgcard {
 	border: 1px solid var(--dbtags-ac-border);
 	border-radius: 6px;
@@ -567,18 +590,23 @@ white badge anywhere.
 	background: var(--dbtags-ac-selected);
 	color: var(--dbtags-ac-text);
 }
-:root.dbtags-theme-winxp .dbtags-ac-hud-head {
+:root.dbtags-theme-winxp .dbtags-ac-hud-head ,
+:root.dbtags-theme-winxp .dbtags-ac-loradock-head {
 	background: linear-gradient(180deg, #245edb 0, #1a4eb5 100%);
 	padding: 4px 10px;
 	border-bottom: 0;
 }
-:root.dbtags-theme-winxp .dbtags-ac-hud-head .dbtags-ac-hud-title,
-:root.dbtags-theme-winxp .dbtags-ac-hud-head .dbtags-ac-hud-count,
-:root.dbtags-theme-winxp .dbtags-ac-hud-head .dbtags-ac-hud-btn {
+:root.dbtags-theme-winxp .dbtags-ac-hud-head .dbtags-ac-hud-title ,
+:root.dbtags-theme-winxp .dbtags-ac-loradock-head .dbtags-ac-loradock-title ,
+:root.dbtags-theme-winxp .dbtags-ac-hud-head .dbtags-ac-hud-count ,
+:root.dbtags-theme-winxp .dbtags-ac-loradock-head .dbtags-ac-loradock-target ,
+:root.dbtags-theme-winxp .dbtags-ac-hud-head .dbtags-ac-hud-btn ,
+:root.dbtags-theme-winxp .dbtags-ac-loradock-head .dbtags-ac-loradock-btn {
 	color: #e6ecf7;
 	text-shadow: 0 1px 0 rgba(0, 0, 0, 0.3);
 }
-:root.dbtags-theme-winxp .dbtags-ac-hud-head .dbtags-ac-hud-btn:hover {
+:root.dbtags-theme-winxp .dbtags-ac-hud-head .dbtags-ac-hud-btn:hover ,
+:root.dbtags-theme-winxp .dbtags-ac-loradock-head .dbtags-ac-loradock-btn:hover {
 	background: rgba(255, 255, 255, 0.16);
 }
 :root.dbtags-theme-winxp .dbtags-ac-hud-tab,
@@ -610,18 +638,23 @@ white badge anywhere.
 	background: var(--dbtags-ac-selected);
 	color: var(--dbtags-ac-text);
 }
-:root.dbtags-theme-winxp-olive .dbtags-ac-hud-head {
+:root.dbtags-theme-winxp-olive .dbtags-ac-hud-head ,
+:root.dbtags-theme-winxp-olive .dbtags-ac-loradock-head {
 	background: linear-gradient(180deg, #8aa552 0, #6e8a3f 100%);
 	padding: 4px 10px;
 	border-bottom: 0;
 }
-:root.dbtags-theme-winxp-olive .dbtags-ac-hud-head .dbtags-ac-hud-title,
-:root.dbtags-theme-winxp-olive .dbtags-ac-hud-head .dbtags-ac-hud-count,
-:root.dbtags-theme-winxp-olive .dbtags-ac-hud-head .dbtags-ac-hud-btn {
+:root.dbtags-theme-winxp-olive .dbtags-ac-hud-head .dbtags-ac-hud-title ,
+:root.dbtags-theme-winxp-olive .dbtags-ac-loradock-head .dbtags-ac-loradock-title ,
+:root.dbtags-theme-winxp-olive .dbtags-ac-hud-head .dbtags-ac-hud-count ,
+:root.dbtags-theme-winxp-olive .dbtags-ac-loradock-head .dbtags-ac-loradock-target ,
+:root.dbtags-theme-winxp-olive .dbtags-ac-hud-head .dbtags-ac-hud-btn ,
+:root.dbtags-theme-winxp-olive .dbtags-ac-loradock-head .dbtags-ac-loradock-btn {
 	color: #f2efdd;
 	text-shadow: 0 1px 0 rgba(0, 0, 0, 0.3);
 }
-:root.dbtags-theme-winxp-olive .dbtags-ac-hud-head .dbtags-ac-hud-btn:hover {
+:root.dbtags-theme-winxp-olive .dbtags-ac-hud-head .dbtags-ac-hud-btn:hover ,
+:root.dbtags-theme-winxp-olive .dbtags-ac-loradock-head .dbtags-ac-loradock-btn:hover {
 	background: rgba(255, 255, 255, 0.16);
 }
 :root.dbtags-theme-winxp-olive .dbtags-ac-hud-tab,
@@ -653,18 +686,23 @@ white badge anywhere.
 	background: var(--dbtags-ac-selected);
 	color: var(--dbtags-ac-text);
 }
-:root.dbtags-theme-winxp-silver .dbtags-ac-hud-head {
+:root.dbtags-theme-winxp-silver .dbtags-ac-hud-head ,
+:root.dbtags-theme-winxp-silver .dbtags-ac-loradock-head {
 	background: linear-gradient(180deg, #9eb6c9 0, #7a96ad 100%);
 	padding: 4px 10px;
 	border-bottom: 0;
 }
-:root.dbtags-theme-winxp-silver .dbtags-ac-hud-head .dbtags-ac-hud-title,
-:root.dbtags-theme-winxp-silver .dbtags-ac-hud-head .dbtags-ac-hud-count,
-:root.dbtags-theme-winxp-silver .dbtags-ac-hud-head .dbtags-ac-hud-btn {
+:root.dbtags-theme-winxp-silver .dbtags-ac-hud-head .dbtags-ac-hud-title ,
+:root.dbtags-theme-winxp-silver .dbtags-ac-loradock-head .dbtags-ac-loradock-title ,
+:root.dbtags-theme-winxp-silver .dbtags-ac-hud-head .dbtags-ac-hud-count ,
+:root.dbtags-theme-winxp-silver .dbtags-ac-loradock-head .dbtags-ac-loradock-target ,
+:root.dbtags-theme-winxp-silver .dbtags-ac-hud-head .dbtags-ac-hud-btn ,
+:root.dbtags-theme-winxp-silver .dbtags-ac-loradock-head .dbtags-ac-loradock-btn {
 	color: #eef2f6;
 	text-shadow: 0 1px 0 rgba(0, 0, 0, 0.3);
 }
-:root.dbtags-theme-winxp-silver .dbtags-ac-hud-head .dbtags-ac-hud-btn:hover {
+:root.dbtags-theme-winxp-silver .dbtags-ac-hud-head .dbtags-ac-hud-btn:hover ,
+:root.dbtags-theme-winxp-silver .dbtags-ac-loradock-head .dbtags-ac-loradock-btn:hover {
 	background: rgba(255, 255, 255, 0.16);
 }
 :root.dbtags-theme-winxp-silver .dbtags-ac-hud-tab,
@@ -696,18 +734,23 @@ white badge anywhere.
 	background: var(--dbtags-ac-selected);
 	color: var(--dbtags-ac-text);
 }
-:root.dbtags-theme-winxp-classic .dbtags-ac-hud-head {
+:root.dbtags-theme-winxp-classic .dbtags-ac-hud-head ,
+:root.dbtags-theme-winxp-classic .dbtags-ac-loradock-head {
 	background: #000080;
 	padding: 4px 10px;
 	border-bottom: 0;
 }
-:root.dbtags-theme-winxp-classic .dbtags-ac-hud-head .dbtags-ac-hud-title,
-:root.dbtags-theme-winxp-classic .dbtags-ac-hud-head .dbtags-ac-hud-count,
-:root.dbtags-theme-winxp-classic .dbtags-ac-hud-head .dbtags-ac-hud-btn {
+:root.dbtags-theme-winxp-classic .dbtags-ac-hud-head .dbtags-ac-hud-title ,
+:root.dbtags-theme-winxp-classic .dbtags-ac-loradock-head .dbtags-ac-loradock-title ,
+:root.dbtags-theme-winxp-classic .dbtags-ac-hud-head .dbtags-ac-hud-count ,
+:root.dbtags-theme-winxp-classic .dbtags-ac-loradock-head .dbtags-ac-loradock-target ,
+:root.dbtags-theme-winxp-classic .dbtags-ac-hud-head .dbtags-ac-hud-btn ,
+:root.dbtags-theme-winxp-classic .dbtags-ac-loradock-head .dbtags-ac-loradock-btn {
 	color: #e8e0c8;
 	text-shadow: 0 1px 0 rgba(0, 0, 0, 0.3);
 }
-:root.dbtags-theme-winxp-classic .dbtags-ac-hud-head .dbtags-ac-hud-btn:hover {
+:root.dbtags-theme-winxp-classic .dbtags-ac-hud-head .dbtags-ac-hud-btn:hover ,
+:root.dbtags-theme-winxp-classic .dbtags-ac-loradock-head .dbtags-ac-loradock-btn:hover {
 	background: rgba(255, 255, 255, 0.16);
 }
 :root.dbtags-theme-winxp-classic .dbtags-ac-hud-tab,
@@ -789,9 +832,12 @@ white badge anywhere.
 :root.dbtags-theme-winxp .dbtags-ac-panel-head .dbtags-ac-plus,
 :root.dbtags-theme-winxp-olive .dbtags-ac-panel-head .dbtags-ac-plus,
 :root.dbtags-theme-winxp-silver .dbtags-ac-panel-head .dbtags-ac-plus,
-:root.dbtags-theme-winxp .dbtags-ac-hud-head .dbtags-ac-hud-btn,
-:root.dbtags-theme-winxp-olive .dbtags-ac-hud-head .dbtags-ac-hud-btn,
-:root.dbtags-theme-winxp-silver .dbtags-ac-hud-head .dbtags-ac-hud-btn {
+:root.dbtags-theme-winxp .dbtags-ac-hud-head .dbtags-ac-hud-btn ,
+:root.dbtags-theme-winxp .dbtags-ac-loradock-head .dbtags-ac-loradock-btn ,
+:root.dbtags-theme-winxp-olive .dbtags-ac-hud-head .dbtags-ac-hud-btn ,
+:root.dbtags-theme-winxp-olive .dbtags-ac-loradock-head .dbtags-ac-loradock-btn ,
+:root.dbtags-theme-winxp-silver .dbtags-ac-hud-head .dbtags-ac-hud-btn ,
+:root.dbtags-theme-winxp-silver .dbtags-ac-loradock-head .dbtags-ac-loradock-btn {
 	display: inline-flex;
 	align-items: center;
 	justify-content: center;
@@ -809,17 +855,23 @@ white badge anywhere.
 :root.dbtags-theme-winxp .dbtags-ac-panel-head .dbtags-ac-plus:hover,
 :root.dbtags-theme-winxp-olive .dbtags-ac-panel-head .dbtags-ac-plus:hover,
 :root.dbtags-theme-winxp-silver .dbtags-ac-panel-head .dbtags-ac-plus:hover,
-:root.dbtags-theme-winxp .dbtags-ac-hud-head .dbtags-ac-hud-btn:hover,
-:root.dbtags-theme-winxp-olive .dbtags-ac-hud-head .dbtags-ac-hud-btn:hover,
-:root.dbtags-theme-winxp-silver .dbtags-ac-hud-head .dbtags-ac-hud-btn:hover {
+:root.dbtags-theme-winxp .dbtags-ac-hud-head .dbtags-ac-hud-btn:hover ,
+:root.dbtags-theme-winxp .dbtags-ac-loradock-head .dbtags-ac-loradock-btn:hover ,
+:root.dbtags-theme-winxp-olive .dbtags-ac-hud-head .dbtags-ac-hud-btn:hover ,
+:root.dbtags-theme-winxp-olive .dbtags-ac-loradock-head .dbtags-ac-loradock-btn:hover ,
+:root.dbtags-theme-winxp-silver .dbtags-ac-hud-head .dbtags-ac-hud-btn:hover ,
+:root.dbtags-theme-winxp-silver .dbtags-ac-loradock-head .dbtags-ac-loradock-btn:hover {
 	background: linear-gradient(180deg, rgba(255, 255, 255, 0.55) 0%, rgba(255, 255, 255, 0.18) 100%);
 	opacity: 1;
 }
 
 /* --- XP raised picture frame for image --- */
-:root.dbtags-theme-winxp .dbtags-ac-hud-img,
-:root.dbtags-theme-winxp-olive .dbtags-ac-hud-img,
-:root.dbtags-theme-winxp-silver .dbtags-ac-hud-img {
+:root.dbtags-theme-winxp .dbtags-ac-hud-img ,
+:root.dbtags-theme-winxp .dbtags-ac-loradock-prev-wrap ,
+:root.dbtags-theme-winxp-olive .dbtags-ac-hud-img ,
+:root.dbtags-theme-winxp-olive .dbtags-ac-loradock-prev-wrap ,
+:root.dbtags-theme-winxp-silver .dbtags-ac-hud-img ,
+:root.dbtags-theme-winxp-silver .dbtags-ac-loradock-prev-wrap {
 	padding: 3px;
 	background: #ffffff;
 	border: 1px solid var(--dbtags-ac-border);
@@ -833,7 +885,8 @@ white badge anywhere.
    on the right, bevelled border. HUD tabs are soft manila folder
    index tabs with rounded tops. */
 :root.dbtags-theme-retro-apple .dbtags-ac-panel-head,
-:root.dbtags-theme-retro-apple .dbtags-ac-hud-head {
+:root.dbtags-theme-retro-apple .dbtags-ac-hud-head ,
+:root.dbtags-theme-retro-apple .dbtags-ac-loradock-head {
 	position: relative;
 	padding: 8px 8px 5px;
 	background-color: var(--ra-platinum);
@@ -859,12 +912,14 @@ white badge anywhere.
 :root.dbtags-theme-retro-apple .dbtags-ac-panel-head {
 	margin: -8px -8px 0;
 }
-:root.dbtags-theme-retro-apple .dbtags-ac-hud-head {
+:root.dbtags-theme-retro-apple .dbtags-ac-hud-head ,
+:root.dbtags-theme-retro-apple .dbtags-ac-loradock-head {
 	border-bottom: 0;
 }
 /* Title left-aligned; widgets stay in their natural right-side slots */
 :root.dbtags-theme-retro-apple .dbtags-ac-panel-head .dbtags-ac-panel-title,
-:root.dbtags-theme-retro-apple .dbtags-ac-hud-head .dbtags-ac-hud-title {
+:root.dbtags-theme-retro-apple .dbtags-ac-hud-head .dbtags-ac-hud-title ,
+:root.dbtags-theme-retro-apple .dbtags-ac-loradock-head .dbtags-ac-loradock-title {
 	white-space: nowrap;
 	overflow: hidden;
 	text-overflow: ellipsis;
@@ -872,8 +927,10 @@ white badge anywhere.
 /* Classic Mac OS window widgets: small bevelled squares */
 :root.dbtags-theme-retro-apple .dbtags-ac-close,
 :root.dbtags-theme-retro-apple .dbtags-ac-plus,
-:root.dbtags-theme-retro-apple .dbtags-ac-hud-x,
-:root.dbtags-theme-retro-apple .dbtags-ac-hud-add {
+:root.dbtags-theme-retro-apple .dbtags-ac-hud-x ,
+:root.dbtags-theme-retro-apple .dbtags-ac-loradock-btn ,
+:root.dbtags-theme-retro-apple .dbtags-ac-hud-add ,
+:root.dbtags-theme-retro-apple .dbtags-ac-loradock-btn {
 	display: inline-flex;
 	align-items: center;
 	justify-content: center;
@@ -892,8 +949,10 @@ white badge anywhere.
 }
  :root.dbtags-theme-retro-apple .dbtags-ac-close:hover,
  :root.dbtags-theme-retro-apple .dbtags-ac-plus:hover,
- :root.dbtags-theme-retro-apple .dbtags-ac-hud-x:hover,
- :root.dbtags-theme-retro-apple .dbtags-ac-hud-add:hover {
+ :root.dbtags-theme-retro-apple .dbtags-ac-hud-x:hover ,
+ :root.dbtags-theme-retro-apple .dbtags-ac-loradock-btn:hover ,
+ :root.dbtags-theme-retro-apple .dbtags-ac-hud-add:hover ,
+ :root.dbtags-theme-retro-apple .dbtags-ac-loradock-btn:hover {
  	background: #ffffff;
  }
  /* the widgets rule above zeroes margin; the styler header still needs the
