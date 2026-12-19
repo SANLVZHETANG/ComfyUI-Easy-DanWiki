@@ -2987,7 +2987,7 @@ button.dbtags-ac-lora-apply {
 	flex: none;
 	flex-wrap: nowrap;
 	gap: 4px;
-	padding: 5px 8px 0;
+	padding: 7px 8px 6px;
 	min-width: 0;
 }
 .dbtags-ac-loradock-tools .dbtags-ac-loradock-lbl {
