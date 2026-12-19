@@ -17,7 +17,7 @@ store actually changes (rebuild -> users re-fetch ~25MB by design); bump
 ASSET_V for any CSS/theming change (only ~66KB). Pure-js fixes need neither
 (ComfyUI serves this file itself with ETag/Last-Modified). */
 const DATA_V = "v0.4.7e";
-const ASSET_V = "a51";
+const ASSET_V = "a52";
 /* v0.5: image-POOL cache generation, decoupled from DATA_V (index).
    Every /dbtags/image URL carries &v=<IMG_V>; bump when the packs
    change (re-cuts, install-fixes, cache pollution) - pack refreshes
@@ -3814,6 +3814,7 @@ const SETTING_DEFS = {
 	loraFavorites: "[]",
 	loraDock: "true",
 	loraDockAuto: "true",
+	loraDockTileSize: 104,
 	wikiHoverImg: "true",    // v0.4.8: hover preview card shows the tag's sample image
 	wikiHoverImgSize: "large", // small/large
 	wikiHoverText: "false",  // v0.4.8: hover preview card keeps the text excerpt (default off since v0.5.1 - image-only card)
@@ -7898,6 +7899,26 @@ class LoraDock {
 			this.bindClear,
 		]);
 
+		this.tileSize = Math.max(72, Math.min(220, Math.round(cfgFloat("loraDockTileSize", 104))));
+		this.tileSizeInput = $el("input.dbtags-ac-loradock-tilesize", {
+			type: "range", min: "72", max: "220", step: "4",
+			title: "平铺视图卡片大小（也可直接拉宽面板自动增加每行列数）",
+		});
+		this.tileSizeInput.value = String(this.tileSize);
+		this.tileVal = $el("span.dbtags-ac-loradock-tileval", { textContent: `${this.tileSize}px` });
+		this.tileSizeInput.oninput = () => {
+			const v = Math.max(72, Math.min(220, Math.round(parseFloat(this.tileSizeInput.value) || 104)));
+			this.tileSize = v;
+			Config.set("loraDockTileSize", String(v));
+			this.tileVal.textContent = `${v}px`;
+			this.applyTileSize();
+		};
+		this.tileRow = $el("div.dbtags-ac-loradock-row.dbtags-ac-loradock-tilerow", {}, [
+			$el("span.dbtags-ac-loradock-lbl", { textContent: "大小" }),
+			this.tileSizeInput,
+			this.tileVal,
+		]);
+
 		this.list = $el("div.dbtags-ac-loradock-list");
 		this.hint = $el("div.dbtags-ac-loradock-hint.dbtags-ac-loradock-foot", {
 			textContent: LORA_DOCK_HINT,
@@ -7905,7 +7926,8 @@ class LoraDock {
 		this.resizeHandle = $el("div.dbtags-ac-loradock-resize", {
 			title: "拖动调整窗口大小",
 		});
-		this.panel.append(this.head, this.search, strengthRow, bindRow, this.list, this.hint, this.resizeHandle);
+		this.panel.append(this.head, this.search, strengthRow, bindRow, this.tileRow, this.list, this.hint, this.resizeHandle);
+		this.applyTileSize();
 		this.refreshBindUI();
 
 		const px = parseFloat(Config.get("loraDock.x", ""));
@@ -8134,6 +8156,12 @@ class LoraDock {
 		return null;
 	}
 
+	applyTileSize() {
+		if (this.list) {
+			this.list.style.setProperty("--dbtags-ac-loradock-tile-size", this.tileSize + "px");
+		}
+	}
+
 	setView(view) {
 		this.view = view === "list" ? "list" : "tiles";
 		Config.set("loraDockView", this.view);
@@ -8200,6 +8228,8 @@ class LoraDock {
 	renderList() {
 		if (!this.list) return;
 		this.list.classList.toggle("is-tiles", this.view === "tiles");
+		if (this.tileRow) this.tileRow.style.display = this.view === "tiles" ? "" : "none";
+		this.applyTileSize();
 		if (this.listBtn) this.listBtn.classList.toggle("is-active", this.view === "list");
 		if (this.tilesBtn) this.tilesBtn.classList.toggle("is-active", this.view === "tiles");
 		const items = this.filtered();

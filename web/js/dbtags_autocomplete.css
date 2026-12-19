@@ -2510,7 +2510,7 @@ button.dbtags-ac-lora-apply {
 }
 .dbtags-ac-loradock-list.is-tiles {
 	display: grid;
-	grid-template-columns: repeat(3, minmax(0, 1fr));
+	grid-template-columns: repeat(auto-fill, minmax(var(--dbtags-ac-loradock-tile-size, 104px), 1fr));
 	gap: 6px;
 	align-content: start;
 }
@@ -2705,4 +2705,22 @@ button.dbtags-ac-lora-apply {
 	background: rgba(var(--dbtags-ac-bg-rgb), 0.92);
 	border: 1px solid var(--dbtags-ac-border);
 	box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+}
+
+.dbtags-ac-loradock-tilerow {
+	padding-top: 4px;
+}
+.dbtags-ac-loradock-tilesize {
+	flex: 1;
+	min-width: 0;
+	height: 16px;
+	accent-color: var(--dbtags-ac-highlight);
+	cursor: pointer;
+}
+.dbtags-ac-loradock-tileval {
+	flex: none;
+	width: 36px;
+	text-align: right;
+	font-size: 10px;
+	color: var(--dbtags-ac-sub);
 }
