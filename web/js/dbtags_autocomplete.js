@@ -17,7 +17,7 @@ store actually changes (rebuild -> users re-fetch ~25MB by design); bump
 ASSET_V for any CSS/theming change (only ~66KB). Pure-js fixes need neither
 (ComfyUI serves this file itself with ETag/Last-Modified). */
 const DATA_V = "v0.4.7e";
-const ASSET_V = "a57";
+const ASSET_V = "a58";
 /* v0.5: image-POOL cache generation, decoupled from DATA_V (index).
    Every /dbtags/image URL carries &v=<IMG_V>; bump when the packs
    change (re-cuts, install-fixes, cache pollution) - pack refreshes
@@ -2177,6 +2177,49 @@ function loraFavFirstSort(a, b) {
 	const pb = b.preview ? 0 : 1;
 	if (pa !== pb) return pa - pb;
 	return String(a.name || "").localeCompare(String(b.name || ""));
+}
+
+/* ---- v0.6.0 LoRA epoch pick: remember chosen epoch per logical LoRA ---- */
+function loraEpochPickMap() {
+	try {
+		const o = JSON.parse(Config.get("loraEpochPick", "{}") || "{}");
+		return o && typeof o === "object" && !Array.isArray(o) ? o : {};
+	} catch (e) {
+		return {};
+	}
+}
+
+function loraVersionByFile(it, file) {
+	const nf = normLoraPath(file);
+	if (!nf || !it) return null;
+	for (const v of (it.versions || [])) {
+		if (v && v.file && normLoraPath(v.file) === nf) return v;
+	}
+	if (it.file && normLoraPath(it.file) === nf) return { file: it.file, epoch: it.epoch };
+	return null;
+}
+
+function loraVersionLabel(v, it = null) {
+	if (v && v.epoch != null && Number.isFinite(Number(v.epoch))) return `e${v.epoch}`;
+	const f = (v && v.file) || (it && it.file) || "";
+	return String(f).replace(/\\/g, "/").replace(/^.*\//, "").replace(/\.safetensors$/i, "");
+}
+
+function loraEpochPickVersion(it) {
+	if (!it) return null;
+	const m = loraEpochPickMap();
+	const f = m[loraFavKey(it)];
+	if (!f) return null;
+	return loraVersionByFile(it, f);
+}
+
+function setLoraEpochPick(it, ver) {
+	if (!it || !ver || !ver.file) return;
+	const m = loraEpochPickMap();
+	const key = loraFavKey(it);
+	if (normLoraPath(ver.file) === normLoraPath(it.file)) delete m[key];
+	else m[key] = ver.file;
+	Config.set("loraEpochPick", JSON.stringify(m));
 }
 
 function showLoraPreviewCard(lora) {
@@ -8139,7 +8182,12 @@ class LoraDock {
 		this._wireDrag();
 		this._wireTabDrag();
 		this._wireResize();
-		this._onWinResize = () => { this.setSize(this._w, this._h); this.setPos(this._x, this._y); this.setTabPos(this._tabX, this._tabY); };
+		this._onWinResize = () => {
+			this.closeEpochMenu();
+			this.setSize(this._w, this._h);
+			this.setPos(this._x, this._y);
+			this.setTabPos(this._tabX, this._tabY);
+		};
 		window.addEventListener("resize", this._onWinResize);
 
 		this._onKey = (e) => {
@@ -8148,6 +8196,12 @@ class LoraDock {
 				e.preventDefault();
 				e.stopPropagation();
 				this.toggle(true);
+				return;
+			}
+			if (e.key === "Escape" && this._epochMenu) {
+				e.preventDefault();
+				e.stopPropagation();
+				this.closeEpochMenu();
 				return;
 			}
 			if (e.key === "Escape" && this.open) this.collapse(true);
@@ -8318,6 +8372,7 @@ class LoraDock {
 	}
 
 	collapse(manual = true, silent = false) {
+		this.closeEpochMenu();
 		this.open = false;
 		if (manual) {
 			this._autoOpened = false;
@@ -8430,6 +8485,127 @@ class LoraDock {
 		this.renderList();
 	}
 
+	preferredVersion(it, node = null) {
+		if (!it) return null;
+		if (node) {
+			const slot = findLoraSlotForItem(node, it);
+			if (slot) {
+				const sv = loraVersionByFile(it, loraSlotValue(slot));
+				if (sv) return sv;
+			}
+		}
+		return loraEpochPickVersion(it)
+			|| loraVersionByFile(it, it.file)
+			|| { file: it.file, epoch: it.epoch };
+	}
+
+	closeEpochMenu() {
+		if (this._epochOnDown) {
+			document.removeEventListener("pointerdown", this._epochOnDown, true);
+			this._epochOnDown = null;
+		}
+		if (this._epochOnResize) {
+			window.removeEventListener("resize", this._epochOnResize);
+			this._epochOnResize = null;
+		}
+		if (this._epochMenu) {
+			try { this._epochMenu.remove(); } catch (e) { void 0; }
+			this._epochMenu = null;
+		}
+		this._epochAnchor = null;
+	}
+
+	toggleEpochMenu(it, anchor) {
+		if (this._epochMenu && this._epochAnchor === anchor) {
+			this.closeEpochMenu();
+			return;
+		}
+		this.openEpochMenu(it, anchor);
+	}
+
+	openEpochMenu(it, anchor) {
+		this.closeEpochMenu();
+		if (!it || !anchor) return;
+		const versions = it.versions || [];
+		if (versions.length < 2) return;
+		const { node, slots } = this.getTargetState();
+		const pref = this.preferredVersion(it, node);
+		const slot = node ? findLoraSlotForItem(slots, it) : null;
+		const loadedFile = slot && loraSlotActive(slot) ? normLoraPath(loraSlotValue(slot)) : "";
+		const prefFile = pref ? normLoraPath(pref.file) : "";
+		const menu = $el("div.dbtags-ac-loradock-epochmenu", { role: "menu" });
+		menu.append($el("div.dbtags-ac-loradock-epochmenu-head", {}, [
+			$el("span.dbtags-ac-loradock-epochmenu-name", {
+				textContent: it.name || "", title: it.name || "",
+			}),
+			$el("span.dbtags-ac-loradock-epochmenu-count", {
+				textContent: `${versions.length} 个版本`,
+			}),
+		]));
+		const grid = $el("div.dbtags-ac-loradock-epochmenu-grid");
+		versions.forEach((v, i) => {
+			if (!v || !v.file) return;
+			const vf = normLoraPath(v.file);
+			const label = loraVersionLabel(v, it);
+			const isLoaded = !!loadedFile && vf === loadedFile;
+			const isPick = !!prefFile && vf === prefFile;
+			const btn = $el("button.dbtags-ac-loradock-epochmenu-item", {
+				type: "button",
+				textContent: (isLoaded ? "✓ " : "") + label,
+				title: `${label}${i === 0 ? "（最新/默认）" : ""}`
+					+ `${isLoaded ? " · 当前已加载" : (isPick ? " · 已选" : "")}\n${v.file}`,
+			});
+			if (isLoaded) btn.classList.add("is-loaded");
+			if (isLoaded || isPick) btn.classList.add("is-current");
+			btn.onclick = (e) => {
+				e.preventDefault();
+				e.stopPropagation();
+				this.pickEpoch(it, v);
+			};
+			grid.append(btn);
+		});
+		menu.append(grid);
+		document.body.append(menu);
+		const r = anchor.getBoundingClientRect();
+		const mw = menu.offsetWidth || 214;
+		const mh = menu.offsetHeight || 120;
+		let left = r.left;
+		let top = r.bottom + 4;
+		if (left + mw > window.innerWidth - 6) left = window.innerWidth - mw - 6;
+		if (left < 6) left = 6;
+		if (top + mh > window.innerHeight - 6) {
+			top = r.top - mh - 4;
+			if (top < 6) top = Math.max(6, window.innerHeight - mh - 6);
+		}
+		menu.style.left = Math.round(left) + "px";
+		menu.style.top = Math.round(top) + "px";
+		this._epochMenu = menu;
+		this._epochAnchor = anchor;
+		this._epochOnDown = (ev) => {
+			if (menu.contains(ev.target)) return;
+			if (anchor === ev.target || anchor.contains(ev.target)) return;
+			this.closeEpochMenu();
+		};
+		this._epochOnResize = () => this.closeEpochMenu();
+		document.addEventListener("pointerdown", this._epochOnDown, true);
+		window.addEventListener("resize", this._epochOnResize);
+	}
+
+	pickEpoch(it, ver) {
+		if (!it || !ver) return;
+		this.closeEpochMenu();
+		setLoraEpochPick(it, ver);
+		const { node, slots } = this.getTargetState();
+		const rawSlot = node ? findLoraSlotForItem(slots, it) : null;
+		const want = normLoraPath(ver.file);
+		if (rawSlot && loraSlotActive(rawSlot) && normLoraPath(loraSlotValue(rawSlot)) === want) {
+			showLoraToast(`当前已是 ${loraVersionLabel(ver, it)}`);
+			this.renderList();
+			return;
+		}
+		this.activateItem(it, ver, { versionChange: true });
+	}
+
 	refreshSlotBadges() {
 		if (!this.list) return;
 		const { node, slots } = this.getTargetState();
@@ -8449,6 +8625,14 @@ class LoraDock {
 					badge.textContent = "";
 					badge.style.display = "none";
 				}
+			}
+			const chip = el.querySelector(".dbtags-ac-loradock-tile-epoch");
+			if (chip) {
+				const pv = this.preferredVersion(it, node);
+				const label = loraVersionLabel(pv || it, it);
+				chip.textContent = label + " ▾";
+				chip.dataset.loraEpochFile = (pv && pv.file) || it.file || "";
+				chip.title = `选择 epoch（共 ${(it.versions || []).length} 个版本，当前 ${label}）`;
 			}
 		});
 	}
@@ -8488,6 +8672,7 @@ class LoraDock {
 	}
 
 	renderList() {
+		this.closeEpochMenu();
 		if (!this.list) return;
 		this.list.classList.toggle("is-tiles", this.view === "tiles");
 		if (this.tileRow) this.tileRow.style.display = this.view === "tiles" ? "" : "none";
@@ -8509,8 +8694,12 @@ class LoraDock {
 		}));
 		if (this.view === "tiles") {
 			for (const it of items) {
+				const versions = it.versions || [];
+				const multi = versions.length > 1;
+				const prefVer = multi ? this.preferredVersion(it, node) : null;
 				const tile = $el("div.dbtags-ac-loradock-tile", {
-					title: `点击激活/再点关闭 ${it.name} · 鼠标滚轮调强度`,
+					title: `点击激活/再点关闭 ${it.name} · 鼠标滚轮调强度`
+						+ (multi ? " · 点 eN 选择 epoch 版本" : ""),
 				});
 				tile.dataset.loraFile = it.file;
 				let slot = node ? findLoraSlotForItem(slots, it) : null;
@@ -8552,18 +8741,43 @@ class LoraDock {
 					this.renderList();
 				};
 				wrap.append(star);
-				const sub = [
-					it.trigger || "无触发词",
-					it.epoch != null ? `e${it.epoch}` : "",
-					(it.versions || []).length > 1 ? `×${(it.versions || []).length}` : "",
-				].filter(Boolean).join(" · ");
+				let subEl;
+				if (multi) {
+					const plabel = loraVersionLabel(prefVer || it, it);
+					const chip = $el("button.dbtags-ac-loradock-tile-epoch", {
+						type: "button",
+						textContent: plabel + " ▾",
+						title: `选择 epoch（共 ${versions.length} 个版本，当前 ${plabel}）`,
+					});
+					chip.dataset.loraEpochFile = (prefVer && prefVer.file) || it.file || "";
+					chip.onclick = (e) => {
+						e.preventDefault();
+						e.stopPropagation();
+						this.toggleEpochMenu(it, chip);
+					};
+					chip.onpointerdown = (e) => e.stopPropagation();
+					const subTxt = [it.trigger || "无触发词", `×${versions.length}`].filter(Boolean).join(" · ");
+					subEl = $el("div.dbtags-ac-loradock-tile-sub.dbtags-ac-loradock-tile-subrow", {}, [
+						chip,
+						$el("span.dbtags-ac-loradock-tile-subtxt", { textContent: subTxt }),
+					]);
+				} else {
+					const sub = [
+						it.trigger || "无触发词",
+						it.epoch != null ? `e${it.epoch}` : "",
+					].filter(Boolean).join(" · ");
+					subEl = $el("div.dbtags-ac-loradock-tile-sub", { textContent: sub });
+				}
 				tile.append(
 					wrap,
 					$el("div.dbtags-ac-loradock-tile-name", { textContent: it.name }),
-					$el("div.dbtags-ac-loradock-tile-sub", { textContent: sub }),
+					subEl,
 				);
 				tile.onmouseenter = () => this.showPreview(it);
-				tile.onclick = () => this.activateItem(it, { file: it.file, epoch: it.epoch });
+				tile.onclick = () => {
+					const pv = this.preferredVersion(it, node);
+					this.activateItem(it, pv || { file: it.file, epoch: it.epoch });
+				};
 				tile.addEventListener("wheel", (e) => {
 					if (e.target.closest?.("select, input, button")) return;
 					e.preventDefault();
@@ -8586,9 +8800,10 @@ class LoraDock {
 				if (slot.index === this.activeSlot) row.classList.add("is-active");
 			}
 			row.append(this.makeThumb(it, "dbtags-ac-loradock-thumb"));
+			const rowVer = this.preferredVersion(it, node);
 			const meta = [
 				it.trigger || "无触发词",
-				it.epoch != null ? `e${it.epoch}` : "",
+				rowVer && rowVer.epoch != null ? `e${rowVer.epoch}` : (it.epoch != null ? `e${it.epoch}` : ""),
 				(it.versions || []).length > 1 ? `×${(it.versions || []).length}` : "",
 				it.preview ? "" : "无预览",
 			].filter(Boolean).join(" · ");
@@ -8621,15 +8836,19 @@ class LoraDock {
 			let verSel = null;
 			if ((it.versions || []).length > 1) {
 				verSel = $el("select.dbtags-ac-loradock-ver", {
-					title: "选择要套用的 epoch 版本",
+					title: "选择 epoch 版本（选好后点该行套用/切换）",
 				});
 				for (const v of it.versions) {
 					verSel.append($el("option", {
 						value: v.file,
-						textContent: v.epoch != null ? `e${v.epoch}` : (v.file || "").replace(/^.*\//, ""),
+						textContent: loraVersionLabel(v, it),
 					}));
 				}
-				verSel.value = it.file;
+				verSel.value = (rowVer && rowVer.file) || it.file;
+				verSel.onchange = () => {
+					const v = loraVersionByFile(it, verSel.value);
+					if (v) setLoraEpochPick(it, v);
+				};
 				verSel.onclick = (e) => e.stopPropagation();
 				verSel.onpointerdown = (e) => e.stopPropagation();
 				row.append(verSel);
@@ -8715,10 +8934,13 @@ class LoraDock {
 			}
 			// list dropdown chose a different epoch for the same item -> update version
 			if (opts.versionChange && slotFile !== wantFile) {
-				const res = applyLoraToNode(node, it, ver, s);
+				const keepStrength = loraSlotStrength(rawSlot);
+				const res = applyLoraToNode(node, it, ver, keepStrength);
 				if (res.ok) {
 					this.activeSlot = res.slotIndex;
-					showLoraToast(`已切换版本 ${it.name} → ${res.label} · 槽${res.slotIndex}`);
+					showLoraToast(`已切换版本 ${it.name} → ${loraVersionLabel(ver, it)} · 槽${res.slotIndex}`);
+				} else {
+					showLoraToast(res.error || "切换版本失败");
 				}
 				this.syncTarget();
 				this.renderList();
@@ -8840,6 +9062,7 @@ class LoraDock {
 	}
 
 	destroy() {
+		this.closeEpochMenu();
 		clearInterval(this._timer);
 		clearTimeout(this._hintTimer);
 		document.removeEventListener("keydown", this._onKey, true);
