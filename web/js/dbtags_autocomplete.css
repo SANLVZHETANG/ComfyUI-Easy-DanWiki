@@ -2353,6 +2353,17 @@ button.dbtags-ac-ip-chip {
 	background: var(--dbtags-ac-selected, rgba(127, 127, 127, 0.12));
 	font-weight: 700;
 }
+.dbtags-ac-loradock-warn {
+	margin: 5px 8px 0;
+	padding: 4px 6px;
+	border: 1px solid var(--dbtags-ac-border);
+	border-radius: 4px;
+	background: rgba(200, 140, 0, 0.14);
+	color: var(--dbtags-ac-text);
+	font-size: 10px;
+	line-height: 1.35;
+	word-break: break-word;
+}
 .dbtags-ac-loradock-prev {
 	margin: 7px 8px 0;
 	padding: 4px;

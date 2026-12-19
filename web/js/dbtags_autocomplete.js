@@ -17,7 +17,7 @@ store actually changes (rebuild -> users re-fetch ~25MB by design); bump
 ASSET_V for any CSS/theming change (only ~66KB). Pure-js fixes need neither
 (ComfyUI serves this file itself with ETag/Last-Modified). */
 const DATA_V = "v0.4.7e";
-const ASSET_V = "a62";
+const ASSET_V = "a63";
 /* v0.5: image-POOL cache generation, decoupled from DATA_V (index).
    Every /dbtags/image URL carries &v=<IMG_V>; bump when the packs
    change (re-cuts, install-fixes, cache pollution) - pack refreshes
@@ -1456,18 +1456,21 @@ function loraNodeAllSlots(node) {
 		for (const w of node.widgets) if (w && w.name) by.set(w.name, w);
 		const w1 = by.get("lora_name");
 		if (!w1 || !w1.options || !Array.isArray(w1.options.values)) return [];
+		const multi = !!by.get("slot_count");
 		const slots = [{
 			index: 1,
+			multi,
 			nameWidget: w1,
 			strengthWidgets: [by.get("strength_model"), by.get("strength_clip")].filter(Boolean),
 			strengthWidget: by.get("strength_model") || by.get("strength_clip") || null,
 		}];
 		for (let i = 2; i <= 16; i++) {
 			const nw = by.get("lora_name_" + i);
-			if (!nw || !nw.options || !Array.isArray(nw.options.values)) break;
+			if (!nw) break;
 			const sw = by.get("strength_" + i) || null;
 			slots.push({
 				index: i,
+				multi,
 				nameWidget: nw,
 				strengthWidgets: sw ? [sw] : [],
 				strengthWidget: sw,
@@ -1671,6 +1674,10 @@ function loraSlotValue(slot) {
 
 function loraSlotActive(slot) {
 	if (!slot || !loraSlotValue(slot)) return false;
+	// Multi-slot node: empty slots use the dedicated sentinel, so any real
+	// LoRA name occupies the slot even when its model strength is 0.0
+	// (otherwise a 0-strength slot looked empty and the next LoRA overwrote it).
+	if (slot.multi) return true;
 	const sws = slot.strengthWidgets || [];
 	if (!sws.length) return true;
 	let any = false;
@@ -1801,10 +1808,23 @@ function loraTargetLabel() {
 		const slots = loraNodeSlots(t.node);
 		const loaded = slots.filter((sl) => loraSlotLoaded(sl)).length;
 		const countInfo = loaded ? ` · ${loaded} 个 LoRA` : "";
-		return `${loraNodeLabel(t.node)}${t.unique ? "（唯一）" : ""}${countInfo}`;
+		const modeInfo = loraNodeSlotCountWidget(t.node) ? "" : " · 原生单槽";
+		return `${loraNodeLabel(t.node)}${t.unique ? "（唯一）" : ""}${countInfo}${modeInfo}`;
 	}
 	if (t.reason === "multiple") return `未选中（画布 ${t.candidates.length} 个 LoRA 节点）`;
 	return "未找到 LoRA 节点";
+}
+
+function loraTargetWarning(node) {
+	if (!node) return "";
+	const all = loraNodeAllSlots(node);
+	if (!loraNodeSlotCountWidget(node)) {
+		return "当前目标是原生单槽 LoraLoader：只能启用 1 个 LoRA；要叠加多个请添加并选中 EasyDanWiki LoRA 加载器（仅模型）";
+	}
+	if (all.length < 2) {
+		return "该 LoRA 节点缺少多槽控件（旧版/异常），无法新增槽位：请删除节点后重新添加 EasyDanWiki LoRA 加载器（仅模型）";
+	}
+	return "";
 }
 
 /* Safe widget write: only values present in widget.options.values are written;
@@ -1828,11 +1848,19 @@ function applyLoraToNode(node, lora, version, strength, opts = {}) {
 	if (!Number.isFinite(s)) s = cfgFloat("loraStrength", 0.8);
 	s = Math.max(0, Math.min(2, s));
 	const isMulti = !!loraNodeSlotCountWidget(node);
+	if (isMulti && max < 2) {
+		return {
+			ok: false, reason: "stale_node",
+			error: "该 LoRA 节点缺少多槽控件（旧版/异常），无法新增槽位：请删除节点后重新添加「EasyDanWiki LoRA 加载器（仅模型）」",
+		};
+	}
 	const entries = loraActiveEntries(node);
 	const files = loraSlotItemFiles(lora);
 	let idx = entries.findIndex((en) => files.has(en.key));
 	let lruReplaced = false;
 	let replaced = false;
+	let singleReplaced = false;
+	let replacedFrom = "";
 	if (idx >= 0) {
 		entries[idx] = { ...entries[idx], nameValue: opt, key: normLoraPath(opt), strength: s };
 	} else if (isMulti) {
@@ -1853,10 +1881,16 @@ function applyLoraToNode(node, lora, version, strength, opts = {}) {
 			idx = entries.length - 1;
 		}
 	} else {
+		const prev = entries[0] && entries[0].nameValue ? String(entries[0].nameValue) : "";
+		const prevKey = prev ? normLoraPath(prev) : "";
 		entries.length = 0;
 		entries.push({ nameValue: opt, key: normLoraPath(opt), strength: s });
 		idx = 0;
 		replaced = true;
+		if (prevKey && prevKey !== normLoraPath(opt)) {
+			singleReplaced = true;
+			replacedFrom = prev.replace(/\\/g, "/").split("/").pop();
+		}
 	}
 	try {
 		writeLoraSlots(node, entries);
@@ -1867,7 +1901,8 @@ function applyLoraToNode(node, lora, version, strength, opts = {}) {
 	return {
 		ok: true, node, label: loraNodeLabel(node),
 		slotIndex: idx + 1, slotCount: entries.length,
-		replaced, lruReplaced, loraValue: opt, strength: s,
+		replaced, lruReplaced, singleSlot: !isMulti,
+		singleReplaced, replacedFrom, loraValue: opt, strength: s,
 	};
 }
 
@@ -1898,6 +1933,10 @@ function quickApplyLora(lora, version, opts = {}) {
 		showLoraToast(res.error || "槽位已满");
 		return { ...res, trig: "none", message: res.error || "槽位已满" };
 	}
+	if (!res.ok && res.reason === "stale_node") {
+		showLoraToast(res.error || "LoRA 节点异常，请删除后重新添加");
+		return { ...res, trig: "none", message: res.error || "" };
+	}
 	const trigRes = opts.insertTrigger === false ? "none" : insertTextOrCopy(lora.trigger || lora.name || "");
 	const posLabel = Config.get("loraPromptPos", "end") === "start" ? "最前" : "最后";
 	const trigMsg = trigRes === "inserted" ? " · 已插入触发词"
@@ -1908,7 +1947,8 @@ function quickApplyLora(lora, version, opts = {}) {
 	if (res.ok) {
 		const slotMsg = res.slotCount > 1 ? ` · 槽${res.slotIndex}` : "";
 		const lruMsg = res.lruReplaced ? " · 已替换最久未用槽" : "";
-		msg = `已套用 ${lora.name} → ${res.label}${slotMsg}${lruMsg}${trigMsg}`;
+		const singleMsg = res.singleReplaced ? `（原生单槽，已替换 ${res.replacedFrom}）` : "";
+		msg = `已套用 ${lora.name} → ${res.label}${slotMsg}${lruMsg}${singleMsg}${trigMsg}`;
 	} else if (res.reason === "multiple") {
 		msg = `${res.error}${trigMsg}`;
 	} else if (res.reason === "none") {
@@ -8153,6 +8193,8 @@ class LoraDock {
 		this.filterRow = $el("div.dbtags-ac-loradock-filters", {}, [
 			this.filterAllBtn, this.filterFavBtn, this.filterActiveBtn,
 		]);
+		this.warnEl = $el("div.dbtags-ac-loradock-warn");
+		this.warnEl.style.display = "none";
 
 		this.strength = $el("input.dbtags-ac-loradock-strength", {
 			type: "number", min: "0", max: "2", step: "0.05",
@@ -8253,7 +8295,7 @@ class LoraDock {
 		this.resizeHandle = $el("div.dbtags-ac-loradock-resize", {
 			title: "拖动调整窗口大小",
 		});
-		this.panel.append(this.head, this.search, this.filterRow, this.toolRow, this.list, this.hint, this.resizeHandle);
+		this.panel.append(this.head, this.search, this.filterRow, this.warnEl, this.toolRow, this.list, this.hint, this.resizeHandle);
 		this.applyTileSize();
 		this.refreshBindUI();
 
@@ -8596,6 +8638,13 @@ class LoraDock {
 		this.renderList();
 	}
 
+	refreshTargetWarning(node = null) {
+		if (!this.warnEl) return;
+		const msg = loraTargetWarning(node);
+		if (this.warnEl.textContent !== msg) this.warnEl.textContent = msg;
+		this.warnEl.style.display = msg ? "" : "none";
+	}
+
 	setFilter(f) {
 		this.filter = f === "fav" ? "fav" : (f === "active" ? "active" : "all");
 		Config.set("loraDockFilter", this.filter);
@@ -8828,6 +8877,7 @@ class LoraDock {
 		if (this.listBtn) this.listBtn.classList.toggle("is-active", this.view === "list");
 		if (this.tilesBtn) this.tilesBtn.classList.toggle("is-active", this.view === "tiles");
 		const { node, slots } = this.getTargetState();
+		this.refreshTargetWarning(node);
 		const favCount = this.items.filter((it) => loraFavIs(it)).length;
 		const activeCount = this.activeItems(node, slots).length;
 		if (this.filterAllBtn) this.filterAllBtn.classList.toggle("is-active", this.filter === "all");
@@ -9275,6 +9325,7 @@ class LoraDock {
 		this.refreshBindUI();
 		const label = loraTargetLabel();
 		if (this.targetEl.textContent !== label) this.targetEl.textContent = label;
+		this.refreshTargetWarning(t.node || null);
 		const selKey = (t.selected && t.node) ? `node:${t.node.id}` : "none";
 		const changed = selKey !== this._lastSelKey;
 		this._lastSelKey = selKey;
