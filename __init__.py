@@ -11,8 +11,16 @@ import sys
 
 from . import dbtags_server
 
-NODE_CLASS_MAPPINGS = {}
-NODE_DISPLAY_NAME_MAPPINGS = {}
+try:
+    from .dbtags_lora_node import EasyDanWikiLoraLoader
+    NODE_CLASS_MAPPINGS = {"EasyDanWikiLoraLoader": EasyDanWikiLoraLoader}
+    NODE_DISPLAY_NAME_MAPPINGS = {
+        "EasyDanWikiLoraLoader": "EasyDanWiki LoRA 加载器（原生兼容）",
+    }
+except Exception as _e:  # node registration must never break the web extension
+    print("[dbtags] LoRA node registration skipped:", _e)
+    NODE_CLASS_MAPPINGS = {}
+    NODE_DISPLAY_NAME_MAPPINGS = {}
 
 WEB_DIRECTORY = "./web"
 

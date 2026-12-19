@@ -17,7 +17,7 @@ store actually changes (rebuild -> users re-fetch ~25MB by design); bump
 ASSET_V for any CSS/theming change (only ~66KB). Pure-js fixes need neither
 (ComfyUI serves this file itself with ETag/Last-Modified). */
 const DATA_V = "v0.4.7e";
-const ASSET_V = "a47";
+const ASSET_V = "a48";
 /* v0.5: image-POOL cache generation, decoupled from DATA_V (index).
    Every /dbtags/image URL carries &v=<IMG_V>; bump when the packs
    change (re-cuts, install-fixes, cache pollution) - pack refreshes
@@ -279,6 +279,11 @@ const Config = {
 		return Number.isFinite(v) && v >= 0 ? v : dflt;
 	},
 };
+/* Config.getNum is integer-only by design (legacy); LoRA strength/CFG need decimals */
+function cfgFloat(k, dflt) {
+	const v = parseFloat(Config.get(k, ""));
+	return Number.isFinite(v) ? v : dflt;
+}
 
 /* HUD keeps its own translucency; unset ("" ) => follow the global 不透明度 */
 function hudOpacityVal() {
@@ -455,6 +460,7 @@ function applyConfig() {
 	));
 	syncPerfFromConfig();
 	hudSync();
+	try { syncLoraDock(); } catch (e) { console.error("[dbtags] lora dock sync failed:", e); }
 	const fam = Config.get("fontFamily", "").replace(/"/g, "");
 	root.style.setProperty("--dbtags-ac-family", fam ? `"${fam}", sans-serif` : "sans-serif");
 }
@@ -1390,14 +1396,195 @@ async function ensureLoraOptions() {
 }
 
 function insertTextOrCopy(text) {
-	if (!text) return;
-	if (_activeAC && _activeAC.el && _activeAC.el.isConnected) {
+	if (!text) return "none";
+	const ac = (_lastPromptAC && _lastPromptAC.el && _lastPromptAC.el.isConnected)
+		? _lastPromptAC
+		: (_activeAC && _activeAC.el && _activeAC.el.isConnected ? _activeAC : null);
+	if (ac) {
 		try {
-			_activeAC.insertWikiTag(text);
-			return;
+			ac.insertWikiTag(text);
+			return "inserted";
 		} catch (e) { /* fall through to copy */ }
 	}
 	copyText(text);
+	return "copied";
+}
+
+/* ---- v0.6.0 LoRA node quick apply (never touches native loading logic) ---- */
+const LORA_TOAST_STYLE = "position:fixed;left:50%;bottom:26px;transform:translateX(-50%);z-index:10030;"
+	+ "padding:5px 14px;border-radius:999px;font-size:12px;line-height:1.6;pointer-events:none;"
+	+ "background:rgba(var(--dbtags-ac-bg-rgb),0.96);color:var(--dbtags-ac-text);"
+	+ "border:1px solid var(--dbtags-ac-border);box-shadow:0 6px 20px rgba(0,0,0,0.35);"
+	+ "opacity:0;transition:opacity 0.15s ease;font-family:var(--dbtags-ac-family);";
+let _loraToastEl = null;
+let _loraToastTimer = 0;
+function showLoraToast(text) {
+	if (!text || !document.body) return;
+	if (!_loraToastEl) {
+		_loraToastEl = $el("div.dbtags-ac-lora-toast");
+		_loraToastEl.style.cssText = LORA_TOAST_STYLE;
+		document.body.append(_loraToastEl);
+	}
+	_loraToastEl.textContent = text;
+	_loraToastEl.style.opacity = "1";
+	clearTimeout(_loraToastTimer);
+	_loraToastTimer = setTimeout(() => {
+		if (_loraToastEl) _loraToastEl.style.opacity = "0";
+	}, 2200);
+}
+
+function normLoraPath(s) {
+	return String(s || "").replace(/\\/g, "/").replace(/^\.?\//, "").toLowerCase();
+}
+
+function loraNodeWidgets(node) {
+	try {
+		if (!node || !Array.isArray(node.widgets)) return null;
+		const w = node.widgets.find((x) => x && x.name === "lora_name");
+		if (!w || !w.options || !Array.isArray(w.options.values)) return null;
+		return {
+			lora: w,
+			model: node.widgets.find((x) => x && x.name === "strength_model") || null,
+			clip: node.widgets.find((x) => x && x.name === "strength_clip") || null,
+		};
+	} catch (e) {
+		return null;
+	}
+}
+
+function loraNodeLabel(node) {
+	if (!node) return "";
+	const t = node.title || node.type || node.comfyClass || "LoraLoader";
+	return `${t} #${node.id != null ? node.id : "?"}`;
+}
+
+function findLoraOptionValue(widget, rel) {
+	try {
+		const target = normLoraPath(rel);
+		const vals = widget?.options?.values || [];
+		for (const v of vals) {
+			if (normLoraPath(v) === target) return v;
+		}
+	} catch (e) { /* ignore */ }
+	return null;
+}
+
+function loraSelectedNodes() {
+	try {
+		const c = app?.canvas;
+		if (!c) return [];
+		if (c.selected_nodes && typeof c.selected_nodes === "object") {
+			return Object.values(c.selected_nodes).filter(Boolean);
+		}
+		if (c.selectedItems) {
+			const out = [];
+			for (const x of c.selectedItems) if (x && Array.isArray(x.widgets)) out.push(x);
+			return out;
+		}
+	} catch (e) { /* ignore */ }
+	return [];
+}
+
+function resolveLoraTargetNode() {
+	const selected = loraSelectedNodes().filter((n) => loraNodeWidgets(n));
+	if (selected.length) {
+		const node = selected.find((n) => n.type === "EasyDanWikiLoraLoader") || selected[0];
+		return { node, candidates: selected, selected: true };
+	}
+	let all = [];
+	try {
+		const g = app?.graph;
+		const nodes = (g && (g._nodes || g.nodes)) || [];
+		all = nodes.filter((n) => loraNodeWidgets(n));
+	} catch (e) { /* ignore */ }
+	if (all.length === 1) return { node: all[0], candidates: all, unique: true };
+	if (!all.length) return { node: null, candidates: [], reason: "none" };
+	return { node: null, candidates: all, reason: "multiple" };
+}
+
+function loraTargetLabel() {
+	const t = resolveLoraTargetNode();
+	if (t.node) return `${loraNodeLabel(t.node)}${t.unique ? "（唯一）" : ""}`;
+	if (t.reason === "multiple") return `未选中（画布 ${t.candidates.length} 个 LoRA 节点）`;
+	return "未找到 LoRA 节点";
+}
+
+function applyLoraToNode(node, lora, version, strength) {
+	const ws = loraNodeWidgets(node);
+	if (!ws) return { ok: false, reason: "unsupported", error: "该节点不是可写入的 LoRA 节点" };
+	const file = (version && version.file) || (lora && lora.file);
+	const opt = findLoraOptionValue(ws.lora, file);
+	if (!opt) {
+		return { ok: false, reason: "missing_option", error: "节点下拉中没有这个 LoRA 文件" };
+	}
+	let s = Number(strength);
+	if (!Number.isFinite(s)) s = cfgFloat("loraStrength", 0.8);
+	s = Math.max(0, Math.min(2, s));
+	const setW = (w, v) => {
+		if (!w) return;
+		w.value = v;
+		try {
+			w.callback?.(v, app?.canvas, node);
+		} catch (e) { /* callback is best-effort; value is still set */ }
+	};
+	try {
+		setW(ws.lora, opt);
+		if (ws.model) {
+			const lo = Number.isFinite(ws.model.options?.min) ? ws.model.options.min : -100;
+			const hi = Number.isFinite(ws.model.options?.max) ? ws.model.options.max : 100;
+			setW(ws.model, Math.max(lo, Math.min(hi, s)));
+		}
+		if (ws.clip) {
+			const lo = Number.isFinite(ws.clip.options?.min) ? ws.clip.options.min : -100;
+			const hi = Number.isFinite(ws.clip.options?.max) ? ws.clip.options.max : 100;
+			setW(ws.clip, Math.max(lo, Math.min(hi, s)));
+		}
+		try { app?.graph?.setDirtyCanvas?.(true, true); } catch (e) { void 0; }
+		try { node.setDirtyCanvas?.(true, true); } catch (e) { void 0; }
+	} catch (e) {
+		return { ok: false, reason: "error", error: String(e) };
+	}
+	return { ok: true, node, label: loraNodeLabel(node), loraValue: opt, strength: s };
+}
+
+function applyLoraToTarget(lora, version, opts = {}) {
+	let node = opts.node || null;
+	if (!node) {
+		const t = resolveLoraTargetNode();
+		if (!t.node) {
+			return {
+				ok: false,
+				reason: t.reason || "none",
+				candidates: t.candidates,
+				error: t.reason === "multiple"
+					? `画布有 ${t.candidates.length} 个 LoRA 节点，请先选中目标节点`
+					: "未找到 LoraLoader 节点",
+			};
+		}
+		node = t.node;
+	}
+	return applyLoraToNode(node, lora, version, opts.strength);
+}
+
+function quickApplyLora(lora, version, opts = {}) {
+	if (!lora) return { ok: false, message: "" };
+	const ver = version || { file: lora.file, epoch: lora.epoch };
+	const res = applyLoraToTarget(lora, ver, opts);
+	const trigRes = opts.insertTrigger === false ? "none" : insertTextOrCopy(lora.trigger || lora.name || "");
+	const trigMsg = trigRes === "inserted" ? " · 已插入触发词"
+		: trigRes === "copied" ? " · 已复制触发词" : "";
+	let msg;
+	if (res.ok) {
+		msg = `已套用 ${lora.name} → ${res.label}${trigMsg}`;
+	} else if (res.reason === "multiple") {
+		msg = `${res.error}${trigMsg}`;
+	} else if (res.reason === "none") {
+		msg = `未找到 LoRA 节点${trigMsg}`;
+	} else {
+		msg = `${res.error || "套用失败"}${trigMsg}`;
+	}
+	showLoraToast(msg);
+	return { ...res, trig: trigRes, message: msg };
 }
 
 function showLoraPreviewCard(lora) {
@@ -1427,6 +1614,7 @@ function showLoraPreviewCard(lora) {
 /* ---- autocomplete overlay (list + info panel) ---- */
 const AC_INSTANCES = new Set(); // live completions, for settings-driven refresh
 let _activeAC = null; // the instance whose popup showed last (wiki-add target)
+let _lastPromptAC = null; // v0.6.0: last focused real prompt textarea's AC (quick LoRA trigger insert)
 
 /* drop instances whose input left the document (node removed / workflow swap) */
 function reapDetachedInstances() {
@@ -2241,7 +2429,7 @@ class DBTagsAutoComplete {
 			|| (lora.versions || []).find((v) => v.file === lora.file)
 			|| { file: lora.file, epoch: lora.epoch };
 		const lq = this._lq || this.#loraQuery();
-		const strength = Config.getNum("loraStrength", 0.8);
+		const strength = cfgFloat("loraStrength", 0.8);
 		let mode = modeOverride || (lq?.syntax ? "a1111" : Config.get("loraInsert", "trigger"));
 		const trigger = lora.trigger || lora.name;
 		const topN = Math.max(1, Math.min(32, Math.round(Config.getNum("loraTopN", 8))));
@@ -2319,6 +2507,14 @@ class DBTagsAutoComplete {
 			p.summary.append($el("div.dbtags-ac-lora-line", {
 				textContent: "版本：" + (lora.versions || []).map((v) => v.epoch != null ? `e${v.epoch}` : (v.file || "").replace(/^.*\//, "")).join(" · "),
 			}));
+		}
+		{
+			const bApply = $el("button.dbtags-ac-ip-chip.dl.dbtags-ac-lora-apply", {
+				type: "button", textContent: "套用到 LoraLoader",
+				title: "写入当前选中（或唯一的）LoraLoader 节点并插入触发词",
+			});
+			bApply.onclick = (e) => { e.stopPropagation(); quickApplyLora(lora, ver); };
+			p.summary.append($el("div.dbtags-ac-lora-actions", {}, [bApply]));
 		}
 		p.links.replaceChildren();
 		p.links.style.display = "none";
@@ -2427,6 +2623,14 @@ class DBTagsAutoComplete {
 				// old code preventDefault()ed the newline then #insert() no-op'd ->
 				// the box stayed stuck and Enter did nothing. Here we instead dismiss
 				// the popup and let Enter fall through to insert a real newline.
+				if (e.ctrlKey && this.selected && this.selected.lora) {
+					e.preventDefault();
+					const it = this.selected;
+					quickApplyLora(it.lora, it.version);
+					this.#hide();
+					setTimeout(() => this.#update(), 120);
+					break;
+				}
 				if (e.shiftKey && this.selected && this.selected.lora) {
 					e.preventDefault();
 					const lora = this.selected.lora;
@@ -3205,6 +3409,8 @@ const SETTING_DEFS = {
 	loraGenSeed: 12345,
 	loraGenCkpt: "",
 	loraGenLimit: 5,
+	loraDock: "true",
+	loraDockAuto: "true",
 	wikiHoverImg: "true",    // v0.4.8: hover preview card shows the tag's sample image
 	wikiHoverImgSize: "large", // small/large
 	wikiHoverText: "false",  // v0.4.8: hover preview card keeps the text excerpt (default off since v0.5.1 - image-only card)
@@ -4324,6 +4530,14 @@ class Hud {
 		if ((lora.versions || []).length > 1) {
 			addLine("版本", (lora.versions || []).map((v) => v.epoch != null ? `e${v.epoch}` : (v.file || "").replace(/^.*\//, "")).join(" · "));
 		}
+		{
+			const bApply = $el("button.dbtags-ac-ip-chip.dl.dbtags-ac-lora-apply", {
+				type: "button", textContent: "套用到 LoraLoader",
+				title: "写入当前选中（或唯一的）LoraLoader 节点并插入触发词",
+			});
+			bApply.onclick = (e) => { e.stopPropagation(); quickApplyLora(lora, version || { file: lora.file, epoch: lora.epoch }); };
+			box.append($el("div.dbtags-ac-lora-actions", {}, [bApply]));
+		}
 		this.body.append(box);
 	}
 
@@ -5080,6 +5294,8 @@ const HELP = {
 	loraGenSize: "预览图分辨率；OOM 时自动降档。",
 	loraGenCkpt: "留空＝按 LoRA 元数据 ss_sd_model_name 自动匹配底模。",
 	loraGenLimit: "点一次「生成缺失预览」最多生成几张；0=全部。",
+	loraDock: "屏幕边缘的小标签「LoRA」：点开是可收起的悬浮面板，用来快速搜索/预览并套用到当前 LoraLoader 节点；不需要时收成小标签。",
+	loraDockAuto: "选中 LoRA 节点（LoraLoader / EasyDanWikiLoraLoader 等）时自动展开悬浮面板，选中其它节点或取消选择时自动收起；手动点开的不会被自动收起。",
 	fontFamily: "整个界面（候选列表、面板、悬浮窗与本设置窗）使用的字体；选「默认」即用系统 sans-serif。",
 };
 
@@ -5313,7 +5529,7 @@ class Styler {
 		const inp = $el("input.dbtags-ac-styler-num.dbtags-ac-lora-num", {
 			type: "number", step: String(step),
 		});
-		inp.value = String(Config.getNum(key, dflt));
+		inp.value = String(cfgFloat(key, dflt));
 		inp.onchange = () => {
 			const v = parseFloat(inp.value);
 			if (!Number.isFinite(v)) return;
@@ -6341,6 +6557,8 @@ class Styler {
 			this.#floatRow("LoRA 强度", "loraStrength", 0.8, 0, 2, 0.05),
 			this.#numRow("高频 tag 数 N", "loraTopN", 8),
 			this.#boolRow("候选显示预览缩略图", "loraPreview", "true"),
+			this.#boolRow("悬浮 LoRA 面板（可收起）", "loraDock", "true"),
+			this.#boolRow("选中 LoRA 节点自动展开/收起", "loraDockAuto", "true"),
 			this.#numRow("本次生成上限(0=全部)", "loraGenLimit", 5),
 		);
 
@@ -6425,7 +6643,12 @@ class Styler {
 					type: "button", textContent: "复制路径", title: it.file,
 				});
 				bPath.onclick = () => copyText(it.file);
-				actions.append(bTrig, bPath);
+				const bApply = $el("button.dbtags-ac-ip-chip.dl", {
+					type: "button", textContent: "套用",
+					title: "套用到当前选中（或唯一的）LoraLoader 节点并插入触发词",
+				});
+				bApply.onclick = () => quickApplyLora(it);
+				actions.append(bTrig, bApply, bPath);
 				if (!it.preview) {
 					const bGen = $el("button.dbtags-ac-ip-chip.miss.dl", {
 						type: "button", textContent: "生成预览",
@@ -6473,11 +6696,11 @@ class Styler {
 				width: m ? parseInt(m[1], 10) : 832,
 				height: m ? parseInt(m[2], 10) : 1216,
 				steps: Math.max(1, Math.round(Config.getNum("loraGenSteps", 28))),
-				cfg: Config.getNum("loraGenCfg", 5),
+				cfg: cfgFloat("loraGenCfg", 5),
 				sampler: Config.get("loraGenSampler", "euler_ancestral"),
 				scheduler: Config.get("loraGenScheduler", "normal"),
 				seed: Math.max(0, Math.round(Config.getNum("loraGenSeed", 12345))),
-				strength: Config.getNum("loraStrength", 0.8),
+				strength: cfgFloat("loraStrength", 0.8),
 				top_n: Math.max(1, Math.round(Config.getNum("loraTopN", 8))),
 				ckpt: Config.get("loraGenCkpt", ""),
 			};
@@ -7086,6 +7309,466 @@ class Styler {
 	}
 }
 
+/* ================= v0.6.0 PS-like collapsible LoRA dock =================
+   Collapsed form is a small edge tab; expanded form is a theme-aware floating
+   panel. It only reads selections / writes widgets via the safe helpers above.
+   Selecting a LoRA-capable node auto-expands it (setting loraDockAuto), and
+   leaving that selection auto-collapses only when it was auto-opened. */
+let _loraDock = null;
+const LORA_DOCK_HINT = "Ctrl+Alt+L 展开/收起 · Esc 收起 · 点击预览图看大图";
+
+function syncLoraDock() {
+	if (typeof document === "undefined" || !document.body) return;
+	const want = Config.get("loraDock", "true") !== "false";
+	if (want && !_loraDock) {
+		try {
+			_loraDock = new LoraDock();
+		} catch (e) {
+			console.error("[dbtags] LoRA 悬浮面板初始化失败:", e);
+			_loraDock = null;
+		}
+	} else if (!want && _loraDock) {
+		try { _loraDock.destroy(); } catch (e) { void 0; }
+		_loraDock = null;
+	}
+}
+
+class LoraDock {
+	constructor() {
+		this.open = false;
+		this.items = [];
+		this.hover = null;
+		this._autoOpened = false;
+		this._autoSuppressKey = null;
+		this._lastSelKey = null;
+		this._x = 0;
+		this._y = 0;
+		this._hintTimer = 0;
+
+		// collapsed edge tab
+		this.tab = $el("button.dbtags-ac-loradock-tab", {
+			type: "button",
+			textContent: "LoRA",
+			title: "LoRA 快速加载（Ctrl+Alt+L）点击展开",
+		});
+		this.tab.onclick = () => this.toggle(true);
+
+		// expanded panel
+		this.panel = $el("div.dbtags-ac-loradock");
+		const title = $el("span.dbtags-ac-loradock-title", { textContent: "LoRA" });
+		this.targetEl = $el("span.dbtags-ac-loradock-target", { textContent: "" });
+		const rescanBtn = $el("button.dbtags-ac-loradock-btn", {
+			type: "button", textContent: "↻", title: "重新扫描 LoRA",
+		});
+		rescanBtn.onclick = (e) => {
+			e.stopPropagation();
+			void this.loadAndRender(true);
+		};
+		const collapseBtn = $el("button.dbtags-ac-loradock-btn", {
+			type: "button", textContent: "—", title: "收起到 LoRA 小标签（Esc）",
+		});
+		collapseBtn.onclick = (e) => {
+			e.stopPropagation();
+			this.collapse(true);
+		};
+		this.head = $el("div.dbtags-ac-loradock-head", {}, [
+			title, this.targetEl, rescanBtn, collapseBtn,
+		]);
+		this.search = $el("input.dbtags-ac-loradock-search", {
+			type: "search",
+			placeholder: "搜索 LoRA / 触发词 / tag…",
+		});
+		this.search.oninput = () => this.renderList();
+		this.search.onkeydown = (e) => {
+			if (e.key === "Escape") {
+				e.stopPropagation();
+				this.collapse(true);
+			}
+		};
+
+		this.prevImg = $el("img.dbtags-ac-loradock-prev-img");
+		this.prevImg.style.display = "none";
+		this.prevPh = $el("div.dbtags-ac-loradock-prev-ph", { textContent: "悬停 / 选择查看预览" });
+		this.prevMeta = $el("div.dbtags-ac-loradock-prev-meta");
+		this.prevBox = $el("div.dbtags-ac-loradock-prev", {
+			title: "点击打开大图预览",
+		}, [
+			$el("div.dbtags-ac-loradock-prev-wrap", {}, [this.prevImg, this.prevPh]),
+			this.prevMeta,
+		]);
+		this.prevBox.onclick = () => {
+			if (this.hover) showLoraPreviewCard(this.hover);
+		};
+
+		this.strength = $el("input.dbtags-ac-loradock-strength", {
+			type: "number", min: "0", max: "2", step: "0.05",
+		});
+		this.strength.value = String(cfgFloat("loraStrength", 0.8));
+		this.strength.onchange = () => {
+			const v = parseFloat(this.strength.value);
+			if (!Number.isFinite(v)) {
+				this.strength.value = String(cfgFloat("loraStrength", 0.8));
+				return;
+			}
+			const c = Math.max(0, Math.min(2, v));
+			this.strength.value = String(c);
+			Config.set("loraStrength", String(c));
+		};
+		const strengthRow = $el("div.dbtags-ac-loradock-row", {}, [
+			$el("span.dbtags-ac-loradock-lbl", { textContent: "强度" }),
+			this.strength,
+			$el("span.dbtags-ac-loradock-hint", { textContent: "点击条目套用并插触发词" }),
+		]);
+
+		this.list = $el("div.dbtags-ac-loradock-list");
+		this.hint = $el("div.dbtags-ac-loradock-hint.dbtags-ac-loradock-foot", {
+			textContent: LORA_DOCK_HINT,
+		});
+		this.panel.append(this.head, this.search, this.prevBox, strengthRow, this.list, this.hint);
+
+		const px = parseFloat(Config.get("loraDock.x", ""));
+		const py = parseFloat(Config.get("loraDock.y", ""));
+		this.setPos(
+			Number.isFinite(px) && px > 0 ? px : Math.max(8, window.innerWidth - 388),
+			Number.isFinite(py) && py > 0 ? py : 84,
+		);
+		document.body.append(this.tab, this.panel);
+		this._wireDrag();
+		this._wireDragStrength();
+
+		this._onKey = (e) => {
+			if (e.ctrlKey && e.altKey && !e.shiftKey && !e.metaKey
+				&& (e.code === "KeyL" || String(e.key || "").toLowerCase() === "l")) {
+				e.preventDefault();
+				e.stopPropagation();
+				this.toggle(true);
+				return;
+			}
+			if (e.key === "Escape" && this.open) this.collapse(true);
+		};
+		document.addEventListener("keydown", this._onKey, true);
+		if (Config.get("loraDock.open", "false") === "true") this.expand(false);
+		else this.collapse(false, true);
+		this._timer = setInterval(() => this.syncTarget(), 350);
+		this.syncTarget();
+	}
+
+	setPos(x, y) {
+		const w = this.panel?.offsetWidth || 360;
+		const h = this.panel?.offsetHeight || 420;
+		const maxX = Math.max(4, window.innerWidth - 70);
+		const maxY = Math.max(4, window.innerHeight - 50);
+		this._x = Math.max(4, Math.min(maxX, x));
+		this._y = Math.max(4, Math.min(maxY, y));
+		if (this.panel) {
+			this.panel.style.left = this._x + "px";
+			this.panel.style.top = this._y + "px";
+		}
+		// preview size may not be known before first layout; clamp once more
+		if (this.open && this.panel) {
+			const rx = Math.max(4, window.innerWidth - Math.min(w, 120));
+			const ry = Math.max(4, window.innerHeight - Math.min(h, 80));
+			this._x = Math.min(this._x, rx);
+			this._y = Math.min(this._y, ry);
+			this.panel.style.left = this._x + "px";
+			this.panel.style.top = this._y + "px";
+		}
+	}
+
+	_wireDrag() {
+		let on = false, moved = false, sx = 0, sy = 0, ox = 0, oy = 0;
+		this.head.addEventListener("pointerdown", (e) => {
+			if (e.target.closest("button")) return;
+			on = true;
+			moved = false;
+			sx = e.clientX; sy = e.clientY;
+			ox = this._x; oy = this._y;
+			try { this.head.setPointerCapture(e.pointerId); } catch (err) { void 0; }
+		});
+		this.head.addEventListener("pointermove", (e) => {
+			if (!on) return;
+			const dx = e.clientX - sx, dy = e.clientY - sy;
+			if (Math.abs(dx) + Math.abs(dy) > 3) moved = true;
+			if (!moved) return;
+			this.setPos(ox + dx, oy + dy);
+		});
+		const stop = () => {
+			if (!on) return;
+			on = false;
+			if (moved) {
+				Config.set("loraDock.x", String(Math.round(this._x)));
+				Config.set("loraDock.y", String(Math.round(this._y)));
+			}
+		};
+		this.head.addEventListener("pointerup", stop);
+		this.head.addEventListener("pointercancel", stop);
+	}
+
+	_wireDragStrength() {
+		// placeholder for symmetry; strength input handles its own change event
+	}
+
+	expand(manual = true) {
+		this.open = true;
+		if (manual) {
+			this._autoOpened = false;
+			this._autoSuppressKey = null;
+		}
+		this.panel.style.display = "flex";
+		this.tab.style.display = "none";
+		Config.set("loraDock.open", "true");
+		this.setPos(this._x, this._y);
+		this.syncTarget();
+		void this.loadAndRender(false);
+	}
+
+	collapse(manual = true, silent = false) {
+		this.open = false;
+		if (manual) {
+			this._autoOpened = false;
+			this._autoSuppressKey = this._lastSelKey;
+		}
+		this.panel.style.display = "none";
+		this.tab.style.display = "flex";
+		if (!silent) Config.set("loraDock.open", "false");
+	}
+
+	toggle(manual = true) {
+		if (this.open) this.collapse(manual);
+		else this.expand(manual);
+	}
+
+	async loadAndRender(force = false) {
+		if (!this.list) return;
+		if (force || !_loras) {
+			this.list.replaceChildren($el("div.dbtags-ac-loradock-empty", {
+				textContent: force ? "正在重新扫描 LoRA…" : "正在扫描 LoRA…",
+			}));
+		}
+		try {
+			this.items = await ensureLoras(force);
+		} catch (e) {
+			this.items = [];
+			if (this.list) {
+				this.list.replaceChildren($el("div.dbtags-ac-loradock-empty", {
+					textContent: "LoRA 服务不可用（请更新后端并重启 ComfyUI）",
+				}));
+			}
+			return;
+		}
+		if (!this.panel) return;
+		this.renderList();
+		this.highlightCurrent();
+		const cur = this.currentTargetLora();
+		if (cur) this.showPreview(cur);
+		else if (!this.hover) this.showPreview(this.filtered()[0] || null);
+	}
+
+	filtered() {
+		const kw = (this.search?.value || "").trim().toLowerCase();
+		if (!kw) return this.items.slice();
+		return this.items.filter((it) => {
+			const hay = [
+				it.name, it.dir, it.file, it.trigger,
+				...(it.triggers || []),
+				...((it.top_tags || []).map((x) => Array.isArray(x) ? x[0] : String(x))),
+			].join(" ").toLowerCase();
+			return hay.includes(kw);
+		});
+	}
+
+	currentTargetLora() {
+		const t = resolveLoraTargetNode();
+		if (!t.node) return null;
+		const ws = loraNodeWidgets(t.node);
+		if (!ws) return null;
+		const cur = normLoraPath(ws.lora.value);
+		for (const it of this.items) {
+			if (normLoraPath(it.file) === cur) return it;
+			for (const v of it.versions || []) {
+				if (normLoraPath(v.file) === cur) return it;
+			}
+		}
+		return null;
+	}
+
+	renderList() {
+		if (!this.list) return;
+		const items = this.filtered();
+		const cur = this.currentTargetLora();
+		this.list.replaceChildren();
+		if (!items.length) {
+			this.list.append($el("div.dbtags-ac-loradock-empty", {
+				textContent: this.items.length ? "没有匹配的 LoRA" : "models/loras 里没有 LoRA",
+			}));
+			if (!this.hover) this.showPreview(null);
+			return;
+		}
+		this.list.append($el("div.dbtags-ac-loradock-listhint", {
+			textContent: `共 ${items.length} 个 LoRA · 点击套用并插入触发词`,
+		}));
+		for (const it of items) {
+			const row = $el("div.dbtags-ac-loradock-item", {
+				title: `点击套用 ${it.name}`,
+			});
+			row.dataset.loraFile = it.file;
+			if (cur && cur.file === it.file) row.classList.add("is-current");
+			const thumbUrl = loraPreviewUrl(it);
+			const ph = () => $el("span.dbtags-ac-loradock-thumb.dbtags-ac-loradock-thumb--ph", {
+				textContent: (it.name || "?").slice(0, 1).toUpperCase(),
+			});
+			if (thumbUrl) {
+				const img = $el("img.dbtags-ac-loradock-thumb", { src: thumbUrl, loading: "lazy", alt: "" });
+				img.onerror = () => img.replaceWith(ph());
+				row.append(img);
+			} else {
+				row.append(ph());
+			}
+			const meta = [
+				it.trigger || "无触发词",
+				it.epoch != null ? `e${it.epoch}` : "",
+				(it.versions || []).length > 1 ? `×${(it.versions || []).length}` : "",
+				it.preview ? "" : "无预览",
+			].filter(Boolean).join(" · ");
+			const info = $el("div.dbtags-ac-loradock-info", {}, [
+				$el("div.dbtags-ac-loradock-name", { textContent: it.name }),
+				$el("div.dbtags-ac-loradock-sub", { textContent: meta }),
+				$el("div.dbtags-ac-loradock-sub", { textContent: loraTopTags(it, 3).join(" ") }),
+			]);
+			row.append(info);
+			let verSel = null;
+			if ((it.versions || []).length > 1) {
+				verSel = $el("select.dbtags-ac-loradock-ver", {
+					title: "选择要套用的 epoch 版本",
+				});
+				for (const v of it.versions) {
+					verSel.append($el("option", {
+						value: v.file,
+						textContent: v.epoch != null ? `e${v.epoch}` : (v.file || "").replace(/^.*\//, ""),
+					}));
+				}
+				verSel.value = it.file;
+				verSel.onclick = (e) => e.stopPropagation();
+				verSel.onpointerdown = (e) => e.stopPropagation();
+				row.append(verSel);
+			}
+			row.onmouseenter = () => this.showPreview(it);
+			row.onclick = () => {
+				const verFile = verSel ? verSel.value : it.file;
+				const ver = (it.versions || []).find((v) => v.file === verFile)
+					|| { file: it.file, epoch: it.epoch };
+				const s = parseFloat(this.strength.value);
+				if (Number.isFinite(s)) Config.set("loraStrength", String(Math.max(0, Math.min(2, s))));
+				quickApplyLora(it, ver, { strength: Number.isFinite(s) ? s : undefined });
+				this.syncTarget();
+				this.renderList();
+				this.highlightCurrent();
+				this.showPreview(it);
+			};
+			this.list.append(row);
+		}
+	}
+
+	highlightCurrent() {
+		if (!this.list) return;
+		const cur = this.currentTargetLora();
+		this.list.querySelectorAll(".dbtags-ac-loradock-item").forEach((el) => {
+			el.classList.toggle("is-current", !!cur && el.dataset.loraFile === cur.file);
+		});
+	}
+
+	showPreview(lora) {
+		this.hover = lora || null;
+		if (!this.prevImg) return;
+		if (!lora) {
+			this.prevImg.style.display = "none";
+			this.prevImg.removeAttribute("src");
+			this.prevPh.style.display = "";
+			this.prevPh.textContent = "悬停 / 选择查看预览";
+			this.prevMeta.textContent = "";
+			return;
+		}
+		const url = loraPreviewUrl(lora);
+		if (url) {
+			this.prevPh.style.display = "none";
+			this.prevImg.style.display = "";
+			this.prevImg.onerror = () => {
+				this.prevImg.style.display = "none";
+				this.prevPh.style.display = "";
+				this.prevPh.textContent = "预览图加载失败";
+			};
+			this.prevImg.src = url;
+		} else {
+			this.prevImg.style.display = "none";
+			this.prevImg.removeAttribute("src");
+			this.prevPh.style.display = "";
+			this.prevPh.textContent = "暂无预览图";
+		}
+		const n = Math.max(1, Math.min(32, Math.round(Config.getNum("loraTopN", 8))));
+		const tags = loraTopTags(lora, n);
+		this.prevMeta.textContent = [
+			lora.trigger ? `触发词 ${lora.trigger}` : "无触发词",
+			...(tags.length ? [tags.join(" · ")] : []),
+		].join("  |  ");
+	}
+
+	setHint(text) {
+		if (!this.hint) return;
+		clearTimeout(this._hintTimer);
+		this.hint.textContent = text || LORA_DOCK_HINT;
+		if (text) {
+			this._hintTimer = setTimeout(() => {
+				if (this.hint) this.hint.textContent = LORA_DOCK_HINT;
+			}, 2200);
+		}
+	}
+
+	syncTarget() {
+		if (!this.panel) return;
+		let t;
+		try {
+			t = resolveLoraTargetNode();
+		} catch (e) {
+			return;
+		}
+		const label = loraTargetLabel();
+		if (this.targetEl.textContent !== label) this.targetEl.textContent = label;
+		const selKey = (t.selected && t.node) ? `node:${t.node.id}` : "none";
+		const changed = selKey !== this._lastSelKey;
+		this._lastSelKey = selKey;
+		if (this._autoSuppressKey && selKey !== this._autoSuppressKey) {
+			this._autoSuppressKey = null;
+		}
+		this.highlightCurrent();
+		const auto = Config.get("loraDockAuto", "true") !== "false";
+		if (auto) {
+			if (t.selected && t.node) {
+				if (!this.open && selKey !== this._autoSuppressKey) {
+					this.expand(false);
+					this._autoOpened = true;
+				}
+			} else if (this.open && this._autoOpened) {
+				this.collapse(false);
+			}
+		}
+		if (changed || !this.hover) {
+			const cur = this.currentTargetLora();
+			if (cur) this.showPreview(cur);
+			else if (!this.hover || changed) {
+				if (!this.hover) this.showPreview(this.filtered()[0] || null);
+			}
+		}
+	}
+
+	destroy() {
+		clearInterval(this._timer);
+		clearTimeout(this._hintTimer);
+		document.removeEventListener("keydown", this._onKey, true);
+		this.tab.remove();
+		this.panel.remove();
+	}
+}
+
 app.registerExtension({
 	name: ID,
 	init() {
@@ -7138,7 +7821,15 @@ function isNoteType(n) {
 		// node-type agnostic, which is exactly the compatibility the factory path lacks.
 		document.addEventListener("focusin", (e) => {
 			const t = e.target;
-			if (!t || t.tagName !== "TEXTAREA" || t._dbtagsAC) return;
+			if (!t || t.tagName !== "TEXTAREA") return;
+			if (t.closest?.(".dbtags-ac-styler, .dbtags-ac-wrap, .dbtags-ac-hud, .dbtags-ac-hud-ball")) return;
+			if (t._dbtagsAC) {
+				if (!t._dbtagsACOptOut
+					&& !(Config.get("focusOnlyPrompt", "false") === "true" && !t._dbtagsWidget)) {
+					_lastPromptAC = t._dbtagsAC;
+				}
+				return;
+			}
 			// v0.4.9: strict mode - only factory-managed widgets keep the completion;
 			// late-built/canvas textareas (notes, self-made inputs) stay untouched
 			if (Config.get("focusOnlyPrompt", "false") === "true" && !t._dbtagsWidget) return;
@@ -7157,6 +7848,7 @@ function isNoteType(n) {
 			if (t.closest(".dbtags-ac-styler, .dbtags-ac-wrap, .dbtags-ac-hud, .dbtags-ac-hud-ball")) return;
 			try {
 				t._dbtagsAC = new DBTagsAutoComplete(t, t._dbtagsWidget || null);
+				if (!t._dbtagsACOptOut) _lastPromptAC = t._dbtagsAC;
 			} catch {
 				void 0; // a single bad node must not throw on every focus app-wide
 			}
@@ -7217,10 +7909,14 @@ function isNoteType(n) {
 	setup() {
 		console.log(`[ComfyUI-Easy-DanWiki] ${VERSION} loaded`);
 		dlog("C", "extension loaded");
+		try { syncLoraDock(); } catch (e) { console.error("[dbtags] LoRA dock setup failed:", e); }
 		// fire-and-forget: a ~25MB fetch + parse must not gate ComfyUI startup;
 		// everything index-dependent is guarded (onIndexReady / #update)
 		void loadIndex();
 		void loadGroups();   // tag-group catalogue (structure only, ~0.5MB)
+		// warm the LoRA index in the background (server scan ~0.1-2s cold) so
+		// the dock / lora: popup opens instantly on first use
+		setTimeout(() => { try { void ensureLoras(); } catch (e) { void 0; } }, 1500);
 		// pysssss suppression is independent of the index (also fixes the old
 		// failure path where a bad index left the other completer active)
 		disablePysssss();
