@@ -17,7 +17,7 @@ store actually changes (rebuild -> users re-fetch ~25MB by design); bump
 ASSET_V for any CSS/theming change (only ~66KB). Pure-js fixes need neither
 (ComfyUI serves this file itself with ETag/Last-Modified). */
 const DATA_V = "v0.4.7e";
-const ASSET_V = "a49";
+const ASSET_V = "a50";
 /* v0.5: image-POOL cache generation, decoupled from DATA_V (index).
    Every /dbtags/image URL carries &v=<IMG_V>; bump when the packs
    change (re-cuts, install-fixes, cache pollution) - pack refreshes
@@ -7418,7 +7418,7 @@ class Styler {
    Selecting a LoRA-capable node auto-expands it (setting loraDockAuto), and
    leaving that selection auto-collapses only when it was auto-opened. */
 let _loraDock = null;
-const LORA_DOCK_HINT = "Ctrl+Alt+L 展开/收起 · Esc 收起 · 点击预览图看大图";
+const LORA_DOCK_HINT = "Ctrl+Alt+L 展开/收起 · Esc 收起 · 点击激活 · 滚轮调强度";
 
 function syncLoraDock() {
 	if (typeof document === "undefined" || !document.body) return;
@@ -7500,20 +7500,6 @@ class LoraDock {
 			}
 		};
 
-		this.prevImg = $el("img.dbtags-ac-loradock-prev-img");
-		this.prevImg.style.display = "none";
-		this.prevPh = $el("div.dbtags-ac-loradock-prev-ph", { textContent: "悬停 / 选择查看预览" });
-		this.prevMeta = $el("div.dbtags-ac-loradock-prev-meta");
-		this.prevBox = $el("div.dbtags-ac-loradock-prev", {
-			title: "点击打开大图预览",
-		}, [
-			$el("div.dbtags-ac-loradock-prev-wrap", {}, [this.prevImg, this.prevPh]),
-			this.prevMeta,
-		]);
-		this.prevBox.onclick = () => {
-			if (this.hover) showLoraPreviewCard(this.hover);
-		};
-
 		this.strength = $el("input.dbtags-ac-loradock-strength", {
 			type: "number", min: "0", max: "2", step: "0.05",
 		});
@@ -7543,23 +7529,32 @@ class LoraDock {
 		const strengthRow = $el("div.dbtags-ac-loradock-row", {}, [
 			$el("span.dbtags-ac-loradock-lbl", { textContent: "强度" }),
 			this.strength,
-			$el("span.dbtags-ac-loradock-hint", { textContent: "点击激活 · 滚轮调强度" }),
 		]);
 
 		this.list = $el("div.dbtags-ac-loradock-list");
 		this.hint = $el("div.dbtags-ac-loradock-hint.dbtags-ac-loradock-foot", {
 			textContent: LORA_DOCK_HINT,
 		});
-		this.panel.append(this.head, this.search, this.prevBox, strengthRow, this.list, this.hint);
+		this.resizeHandle = $el("div.dbtags-ac-loradock-resize", {
+			title: "拖动调整窗口大小",
+		});
+		this.panel.append(this.head, this.search, strengthRow, this.list, this.hint, this.resizeHandle);
 
 		const px = parseFloat(Config.get("loraDock.x", ""));
 		const py = parseFloat(Config.get("loraDock.y", ""));
+		const pw = parseFloat(Config.get("loraDock.w", ""));
+		const ph = parseFloat(Config.get("loraDock.h", ""));
+		this.setSize(Number.isFinite(pw) && pw > 0 ? pw : 360,
+			Number.isFinite(ph) && ph > 0 ? ph : 430);
 		this.setPos(
-			Number.isFinite(px) && px > 0 ? px : Math.max(8, window.innerWidth - 388),
+			Number.isFinite(px) && px > 0 ? px : Math.max(8, window.innerWidth - this._w - 16),
 			Number.isFinite(py) && py > 0 ? py : 84,
 		);
 		document.body.append(this.tab, this.panel);
 		this._wireDrag();
+		this._wireResize();
+		this._onWinResize = () => { this.setSize(this._w, this._h); this.setPos(this._x, this._y); };
+		window.addEventListener("resize", this._onWinResize);
 
 		this._onKey = (e) => {
 			if (e.ctrlKey && e.altKey && !e.shiftKey && !e.metaKey
@@ -7578,54 +7573,91 @@ class LoraDock {
 		this.syncTarget();
 	}
 
+	setSize(w, h) {
+		const maxW = Math.max(280, Math.min(720, window.innerWidth - 16));
+		const maxH = Math.max(220, Math.min(window.innerHeight - 16, 900));
+		const nw = Number.isFinite(w) ? w : 360;
+		const nh = Number.isFinite(h) ? h : 430;
+		this._w = Math.max(280, Math.min(maxW, nw));
+		this._h = Math.max(220, Math.min(maxH, nh));
+		if (this.panel) {
+			this.panel.style.width = this._w + "px";
+			this.panel.style.height = this._h + "px";
+		}
+	}
+
 	setPos(x, y) {
-		const w = this.panel?.offsetWidth || 360;
-		const h = this.panel?.offsetHeight || 420;
-		const maxX = Math.max(4, window.innerWidth - 70);
-		const maxY = Math.max(4, window.innerHeight - 50);
+		const maxX = Math.max(4, window.innerWidth - Math.min(this._w || 360, 120));
+		const maxY = Math.max(4, window.innerHeight - Math.min(this._h || 430, 60));
 		this._x = Math.max(4, Math.min(maxX, x));
 		this._y = Math.max(4, Math.min(maxY, y));
 		if (this.panel) {
 			this.panel.style.left = this._x + "px";
 			this.panel.style.top = this._y + "px";
 		}
-		if (this.open && this.panel) {
-			const rx = Math.max(4, window.innerWidth - Math.min(w, 120));
-			const ry = Math.max(4, window.innerHeight - Math.min(h, 80));
-			this._x = Math.min(this._x, rx);
-			this._y = Math.min(this._y, ry);
-			this.panel.style.left = this._x + "px";
-			this.panel.style.top = this._y + "px";
-		}
 	}
 
 	_wireDrag() {
-		let on = false, moved = false, sx = 0, sy = 0, ox = 0, oy = 0;
 		this.head.addEventListener("pointerdown", (e) => {
-			if (e.target.closest("button")) return;
-			on = true;
-			moved = false;
-			sx = e.clientX; sy = e.clientY;
-			ox = this._x; oy = this._y;
-			try { this.head.setPointerCapture(e.pointerId); } catch (err) { void 0; }
+			if (e.button != null && e.button !== 0) return;
+			if (e.target?.closest?.("button, input, select, a, textarea")) return;
+			e.preventDefault();
+			e.stopPropagation();
+			const sx = e.clientX, sy = e.clientY;
+			const ox = this._x, oy = this._y;
+			let moved = false;
+			const prevSelect = document.body.style.userSelect;
+			document.body.style.userSelect = "none";
+			this.panel.classList.add("is-dragging");
+			const onMove = (ev) => {
+				const dx = ev.clientX - sx, dy = ev.clientY - sy;
+				if (Math.abs(dx) + Math.abs(dy) > 3) moved = true;
+				if (!moved) return;
+				this.setPos(ox + dx, oy + dy);
+			};
+			const onUp = () => {
+				window.removeEventListener("pointermove", onMove, true);
+				window.removeEventListener("pointerup", onUp, true);
+				window.removeEventListener("pointercancel", onUp, true);
+				document.body.style.userSelect = prevSelect;
+				this.panel.classList.remove("is-dragging");
+				if (moved) {
+					Config.set("loraDock.x", String(Math.round(this._x)));
+					Config.set("loraDock.y", String(Math.round(this._y)));
+				}
+			};
+			window.addEventListener("pointermove", onMove, true);
+			window.addEventListener("pointerup", onUp, true);
+			window.addEventListener("pointercancel", onUp, true);
 		});
-		this.head.addEventListener("pointermove", (e) => {
-			if (!on) return;
-			const dx = e.clientX - sx, dy = e.clientY - sy;
-			if (Math.abs(dx) + Math.abs(dy) > 3) moved = true;
-			if (!moved) return;
-			this.setPos(ox + dx, oy + dy);
+	}
+
+	_wireResize() {
+		this.resizeHandle.addEventListener("pointerdown", (e) => {
+			if (e.button != null && e.button !== 0) return;
+			e.preventDefault();
+			e.stopPropagation();
+			const sx = e.clientX, sy = e.clientY;
+			const ow = this._w, oh = this._h;
+			const prevSelect = document.body.style.userSelect;
+			document.body.style.userSelect = "none";
+			this.panel.classList.add("is-resizing");
+			const onMove = (ev) => {
+				this.setSize(ow + ev.clientX - sx, oh + ev.clientY - sy);
+			};
+			const onUp = () => {
+				window.removeEventListener("pointermove", onMove, true);
+				window.removeEventListener("pointerup", onUp, true);
+				window.removeEventListener("pointercancel", onUp, true);
+				document.body.style.userSelect = prevSelect;
+				this.panel.classList.remove("is-resizing");
+				Config.set("loraDock.w", String(Math.round(this._w)));
+				Config.set("loraDock.h", String(Math.round(this._h)));
+			};
+			window.addEventListener("pointermove", onMove, true);
+			window.addEventListener("pointerup", onUp, true);
+			window.addEventListener("pointercancel", onUp, true);
 		});
-		const stop = () => {
-			if (!on) return;
-			on = false;
-			if (moved) {
-				Config.set("loraDock.x", String(Math.round(this._x)));
-				Config.set("loraDock.y", String(Math.round(this._y)));
-			}
-		};
-		this.head.addEventListener("pointerup", stop);
-		this.head.addEventListener("pointercancel", stop);
 	}
 
 	expand(manual = true) {
@@ -7784,9 +7816,7 @@ class LoraDock {
 			return;
 		}
 		this.list.append($el("div.dbtags-ac-loradock-listhint", {
-			textContent: this.view === "tiles"
-				? `共 ${items.length} 个 LoRA · 点击激活 · 滚轮调强度`
-				: `共 ${items.length} 个 LoRA · 点击套用并插入触发词`,
+			textContent: `共 ${items.length} 个 LoRA`,
 		}));
 		if (this.view === "tiles") {
 			for (const it of items) {
@@ -7944,37 +7974,6 @@ class LoraDock {
 
 	showPreview(lora) {
 		this.hover = lora || null;
-		if (!this.prevImg) return;
-		if (!lora) {
-			this.prevImg.style.display = "none";
-			this.prevImg.removeAttribute("src");
-			this.prevPh.style.display = "";
-			this.prevPh.textContent = "悬停 / 选择查看预览";
-			this.prevMeta.textContent = "";
-			return;
-		}
-		const url = loraPreviewUrl(lora);
-		if (url) {
-			this.prevPh.style.display = "none";
-			this.prevImg.style.display = "";
-			this.prevImg.onerror = () => {
-				this.prevImg.style.display = "none";
-				this.prevPh.style.display = "";
-				this.prevPh.textContent = "预览图加载失败";
-			};
-			this.prevImg.src = url;
-		} else {
-			this.prevImg.style.display = "none";
-			this.prevImg.removeAttribute("src");
-			this.prevPh.style.display = "";
-			this.prevPh.textContent = "暂无预览图";
-		}
-		const n = Math.max(1, Math.min(32, Math.round(cfgFloat("loraTopN", 8))));
-		const tags = loraTopTags(lora, n);
-		this.prevMeta.textContent = [
-			lora.trigger ? `触发词 ${lora.trigger}` : "无触发词",
-			...(tags.length ? [tags.join(" · ")] : []),
-		].join("  |  ");
 	}
 
 	setHint(text) {
@@ -8044,6 +8043,7 @@ class LoraDock {
 		clearInterval(this._timer);
 		clearTimeout(this._hintTimer);
 		document.removeEventListener("keydown", this._onKey, true);
+		window.removeEventListener("resize", this._onWinResize);
 		this.tab.remove();
 		this.panel.remove();
 	}

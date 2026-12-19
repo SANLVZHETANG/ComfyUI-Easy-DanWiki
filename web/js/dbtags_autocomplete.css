@@ -2237,7 +2237,7 @@ button.dbtags-ac-ip-chip {
 	z-index: 10009;
 	width: 360px;
 	max-width: calc(100vw - 16px);
-	max-height: min(78vh, 680px);
+	max-height: calc(100vh - 16px);
 	display: none;
 	flex-direction: column;
 	overflow: hidden;
@@ -2255,6 +2255,7 @@ button.dbtags-ac-ip-chip {
 	backdrop-filter: none;
 }
 .dbtags-ac-loradock-head {
+	touch-action: none;
 	display: flex;
 	align-items: center;
 	gap: 6px;
@@ -2380,7 +2381,7 @@ button.dbtags-ac-ip-chip {
 .dbtags-ac-loradock-list {
 	flex: 1 1 auto;
 	min-height: 90px;
-	max-height: 320px;
+	max-height: none;
 	overflow-y: auto;
 	display: flex;
 	flex-direction: column;
@@ -2596,4 +2597,26 @@ button.dbtags-ac-lora-apply {
 	white-space: nowrap;
 	overflow: hidden;
 	text-overflow: ellipsis;
+}
+
+.dbtags-ac-loradock.is-dragging,
+.dbtags-ac-loradock.is-resizing {
+	user-select: none;
+}
+.dbtags-ac-loradock.is-resizing {
+	cursor: nwse-resize;
+}
+.dbtags-ac-loradock-resize {
+	position: absolute;
+	right: 0;
+	bottom: 0;
+	width: 16px;
+	height: 16px;
+	z-index: 3;
+	cursor: nwse-resize;
+	touch-action: none;
+	opacity: 0.85;
+	background:
+		linear-gradient(135deg, transparent 0 46%, var(--dbtags-ac-border) 46% 53%,
+			transparent 53% 62%, var(--dbtags-ac-border) 62% 69%, transparent 69%);
 }
