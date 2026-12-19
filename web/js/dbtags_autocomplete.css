@@ -2266,6 +2266,7 @@ button.dbtags-ac-ip-chip {
 	backdrop-filter: none;
 }
 .dbtags-ac-loradock-head {
+	flex: none;
 	touch-action: none;
 	display: flex;
 	align-items: center;
@@ -2310,6 +2311,7 @@ button.dbtags-ac-ip-chip {
 }
 .dbtags-ac-loradock-btn:hover { background: rgba(127, 127, 127, 0.24); }
 .dbtags-ac-loradock-search {
+	flex: none;
 	margin: 7px 8px 0;
 	padding: 4px 8px;
 	border: 1px solid var(--dbtags-ac-border);
@@ -2322,6 +2324,7 @@ button.dbtags-ac-ip-chip {
 }
 .dbtags-ac-loradock-search:focus { border-color: var(--dbtags-ac-highlight); }
 .dbtags-ac-loradock-filters {
+	flex: none;
 	display: flex;
 	gap: 6px;
 	margin: 6px 8px 0;
@@ -2354,6 +2357,7 @@ button.dbtags-ac-ip-chip {
 	font-weight: 700;
 }
 .dbtags-ac-loradock-warn {
+	flex: none;
 	margin: 5px 8px 0;
 	padding: 4px 6px;
 	border: 1px solid var(--dbtags-ac-border);
@@ -2424,8 +2428,8 @@ button.dbtags-ac-ip-chip {
 	font-size: 11px;
 }
 .dbtags-ac-loradock-list {
-	flex: 1 1 auto;
-	min-height: 90px;
+	flex: 1 1 0;
+	min-height: 0;
 	max-height: none;
 	overflow-y: auto;
 	display: flex;
@@ -2980,6 +2984,7 @@ button.dbtags-ac-lora-apply {
 
 /* v0.6.0 single toolbar row: 强度 + 提示词绑定 + 大小 ▲▼ */
 .dbtags-ac-loradock-row.dbtags-ac-loradock-tools {
+	flex: none;
 	flex-wrap: nowrap;
 	gap: 4px;
 	padding: 5px 8px 0;
