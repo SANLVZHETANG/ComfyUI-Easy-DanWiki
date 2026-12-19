@@ -2567,7 +2567,10 @@ button.dbtags-ac-lora-apply {
 .dbtags-ac-loradock-list.is-tiles {
 	display: grid;
 	grid-template-columns: repeat(auto-fill, var(--dbtags-ac-loradock-tile-size, 104px));
-	justify-content: start;
+	/* v0.6.0: fixed card width keeps ▲/▼ exact ±8px; space-around spreads the
+	   columns across the row so resizing the panel no longer leaves a wide
+	   empty strip on the right (single column stays centered). */
+	justify-content: space-around;
 	gap: 6px;
 	align-content: start;
 }
