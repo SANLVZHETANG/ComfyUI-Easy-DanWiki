@@ -2620,3 +2620,89 @@ button.dbtags-ac-lora-apply {
 		linear-gradient(135deg, transparent 0 46%, var(--dbtags-ac-border) 46% 53%,
 			transparent 53% 62%, var(--dbtags-ac-border) 62% 69%, transparent 69%);
 }
+
+/* v0.6.0 prompt binding, slot count, favorites */
+.dbtags-ac-loradock-slotcount {
+	width: 46px;
+	flex: none;
+	padding: 2px 5px;
+	border: 1px solid var(--dbtags-ac-border);
+	border-radius: 4px;
+	background: var(--dbtags-ac-bg2);
+	color: var(--dbtags-ac-text);
+	font-family: inherit;
+	font-size: 11px;
+}
+.dbtags-ac-loradock-bindrow {
+	padding-top: 4px;
+}
+.dbtags-ac-loradock-bindbtn {
+	flex: 1;
+	min-width: 0;
+	padding: 2px 6px;
+	border: 1px solid var(--dbtags-ac-border);
+	border-radius: 4px;
+	background: var(--dbtags-ac-bg2);
+	color: var(--dbtags-ac-sub);
+	font-family: inherit;
+	font-size: 11px;
+	line-height: 1.35;
+	text-align: left;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	cursor: pointer;
+}
+.dbtags-ac-loradock-bindbtn:hover {
+	background: rgba(127, 127, 127, 0.16);
+}
+.dbtags-ac-loradock-bindbtn.is-bound {
+	border-color: var(--dbtags-ac-highlight);
+	color: var(--dbtags-ac-highlight);
+}
+.dbtags-ac-loradock-pos {
+	flex: none;
+	max-width: 78px;
+	padding: 1px 2px;
+	border: 1px solid var(--dbtags-ac-border);
+	border-radius: 4px;
+	background: var(--dbtags-ac-bg2);
+	color: var(--dbtags-ac-text);
+	font-family: inherit;
+	font-size: 10px;
+	cursor: pointer;
+}
+.dbtags-ac-loradock-star {
+	flex: none;
+	width: 20px;
+	height: 20px;
+	padding: 0;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	border: 1px solid transparent;
+	border-radius: 4px;
+	background: transparent;
+	color: var(--dbtags-ac-sub);
+	font-family: inherit;
+	font-size: 13px;
+	line-height: 1;
+	cursor: pointer;
+}
+.dbtags-ac-loradock-star:hover {
+	color: #e0a000;
+	border-color: var(--dbtags-ac-border);
+}
+.dbtags-ac-loradock-star.is-fav {
+	color: #e0a000;
+}
+.dbtags-ac-loradock-tile-star {
+	position: absolute;
+	right: 3px;
+	top: 3px;
+	width: 19px;
+	height: 19px;
+	background: rgba(var(--dbtags-ac-bg-rgb), 0.92);
+	border: 1px solid var(--dbtags-ac-border);
+	box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+}
