@@ -17,7 +17,7 @@ store actually changes (rebuild -> users re-fetch ~25MB by design); bump
 ASSET_V for any CSS/theming change (only ~66KB). Pure-js fixes need neither
 (ComfyUI serves this file itself with ETag/Last-Modified). */
 const DATA_V = "v0.4.7e";
-const ASSET_V = "a61";
+const ASSET_V = "a62";
 /* v0.5: image-POOL cache generation, decoupled from DATA_V (index).
    Every /dbtags/image URL carries &v=<IMG_V>; bump when the packs
    change (re-cuts, install-fixes, cache pollution) - pack refreshes
@@ -8070,7 +8070,8 @@ class LoraDock {
 		this._hoverUrl = "";
 		this._hoverAnchor = null;
 		this.view = Config.get("loraDockView", "tiles") === "list" ? "list" : "tiles";
-		this.filter = Config.get("loraDockFilter", "all") === "fav" ? "fav" : "all";
+		const savedFilter = Config.get("loraDockFilter", "all");
+		this.filter = savedFilter === "fav" ? "fav" : (savedFilter === "active" ? "active" : "all");
 		this.activeSlot = null;
 		this._savedStrength = {};
 		this._autoOpened = false;
@@ -8142,9 +8143,16 @@ class LoraDock {
 			type: "button", textContent: "★ 星标 0",
 			title: "只看星标 LoRA（星标会记住所选 epoch）",
 		});
+		this.filterActiveBtn = $el("button.dbtags-ac-loradock-filter", {
+			type: "button", textContent: "已启用 0",
+			title: "只看当前节点已启用的 LoRA（按槽位顺序）",
+		});
 		this.filterAllBtn.onclick = (e) => { e.stopPropagation(); this.setFilter("all"); };
 		this.filterFavBtn.onclick = (e) => { e.stopPropagation(); this.setFilter("fav"); };
-		this.filterRow = $el("div.dbtags-ac-loradock-filters", {}, [this.filterAllBtn, this.filterFavBtn]);
+		this.filterActiveBtn.onclick = (e) => { e.stopPropagation(); this.setFilter("active"); };
+		this.filterRow = $el("div.dbtags-ac-loradock-filters", {}, [
+			this.filterAllBtn, this.filterFavBtn, this.filterActiveBtn,
+		]);
 
 		this.strength = $el("input.dbtags-ac-loradock-strength", {
 			type: "number", min: "0", max: "2", step: "0.05",
@@ -8529,7 +8537,10 @@ class LoraDock {
 	filtered() {
 		const kw = (this.search?.value || "").trim().toLowerCase();
 		const favOnly = this.filter === "fav";
-		let list = favOnly ? this.items.filter((it) => loraFavIs(it)) : this.items.slice();
+		const activeOnly = this.filter === "active";
+		let list = activeOnly ? this.activeItems()
+			: favOnly ? this.items.filter((it) => loraFavIs(it))
+			: this.items.slice();
 		if (kw) {
 			list = list.filter((it) => {
 				const hay = [
@@ -8539,6 +8550,15 @@ class LoraDock {
 				].join(" ").toLowerCase();
 				return hay.includes(kw);
 			});
+		}
+		if (activeOnly) {
+			const { node, slots } = this.getTargetState();
+			const rank = new Map();
+			for (const it of list) {
+				const sl = node ? findLoraSlotForItem(slots, it) : null;
+				rank.set(it, sl && loraSlotActive(sl) ? sl.index : 999);
+			}
+			return list.sort((a, b) => (rank.get(a) - rank.get(b)) || loraFavFirstSort(a, b));
 		}
 		return list.sort(loraFavFirstSort);
 	}
@@ -8577,9 +8597,32 @@ class LoraDock {
 	}
 
 	setFilter(f) {
-		this.filter = f === "fav" ? "fav" : "all";
+		this.filter = f === "fav" ? "fav" : (f === "active" ? "active" : "all");
 		Config.set("loraDockFilter", this.filter);
 		this.renderList();
+	}
+
+	activeItems(node = null, slots = null) {
+		if (!node) {
+			const st = this.getTargetState();
+			node = st.node;
+			slots = st.slots;
+		} else if (!slots) {
+			slots = loraNodeSlots(node);
+		}
+		if (!node || !slots || !slots.length) return [];
+		const out = [];
+		for (const it of this.items) {
+			const sl = findLoraSlotForItem(slots, it);
+			if (sl && loraSlotActive(sl)) out.push(it);
+		}
+		return out;
+	}
+
+	activeFilterSig(node, slots) {
+		const parts = (slots || []).filter((sl) => loraSlotActive(sl))
+			.map((sl) => `${sl.index}=${normLoraPath(loraSlotValue(sl))}`);
+		return `${node ? node.id : "none"}:${parts.join("|")}`;
 	}
 
 	preferredVersion(it, node = null) {
@@ -8708,6 +8751,11 @@ class LoraDock {
 	refreshSlotBadges() {
 		if (!this.list) return;
 		const { node, slots } = this.getTargetState();
+		if (this.filterActiveBtn) {
+			const n = this.activeItems(node, slots).length;
+			const txt = `已启用 ${n}`;
+			if (this.filterActiveBtn.textContent !== txt) this.filterActiveBtn.textContent = txt;
+		}
 		this.list.querySelectorAll("[data-lora-file]").forEach((el) => {
 			const it = this.items.find((x) => x.file === el.dataset.loraFile);
 			if (!it) return;
@@ -8779,27 +8827,38 @@ class LoraDock {
 		this.applyTileSize();
 		if (this.listBtn) this.listBtn.classList.toggle("is-active", this.view === "list");
 		if (this.tilesBtn) this.tilesBtn.classList.toggle("is-active", this.view === "tiles");
+		const { node, slots } = this.getTargetState();
 		const favCount = this.items.filter((it) => loraFavIs(it)).length;
-		if (this.filterAllBtn) this.filterAllBtn.classList.toggle("is-active", this.filter !== "fav");
+		const activeCount = this.activeItems(node, slots).length;
+		if (this.filterAllBtn) this.filterAllBtn.classList.toggle("is-active", this.filter === "all");
 		if (this.filterFavBtn) {
 			this.filterFavBtn.classList.toggle("is-active", this.filter === "fav");
 			this.filterFavBtn.textContent = `★ 星标 ${favCount}`;
 		}
+		if (this.filterActiveBtn) {
+			this.filterActiveBtn.classList.toggle("is-active", this.filter === "active");
+			this.filterActiveBtn.textContent = `已启用 ${activeCount}`;
+		}
+		this._activeFilterSig = this.filter === "active" ? this.activeFilterSig(node, slots) : null;
 		const items = this.filtered();
-		const { node, slots } = this.getTargetState();
 		this.list.replaceChildren();
 		if (!items.length) {
 			let msg = this.items.length ? "没有匹配的 LoRA" : "models/loras 里没有 LoRA";
 			if (this.filter === "fav") {
 				msg = favCount ? "星标里没有匹配的 LoRA"
 					: "还没有星标：点卡片右上角 ☆ 收藏（会记住当前 epoch）";
+			} else if (this.filter === "active") {
+				msg = activeCount ? "已启用的 LoRA 里没有匹配的"
+					: "当前没有已启用的 LoRA：点击卡片套用后会显示在这里";
 			}
 			this.list.append($el("div.dbtags-ac-loradock-empty", { textContent: msg }));
 			if (!this.hover) this.showPreview(null, { card: false });
 			return;
 		}
 		this.list.append($el("div.dbtags-ac-loradock-listhint", {
-			textContent: this.filter === "fav" ? `星标 ${items.length} 个` : `共 ${items.length} 个 LoRA`,
+			textContent: this.filter === "fav" ? `星标 ${items.length} 个`
+				: this.filter === "active" ? `已启用 ${items.length} 个`
+				: `共 ${items.length} 个 LoRA`,
 		}));
 		if (this.view === "tiles") {
 			for (const it of items) {
@@ -9237,6 +9296,15 @@ class LoraDock {
 				const st = loraSlotStrength(aslot);
 				if (parseFloat(this.strength.value) !== st) this.strength.value = String(st);
 			}
+		}
+		if (this.filter === "active") {
+			const sig = this.activeFilterSig(t.node, slots);
+			if (sig !== this._activeFilterSig) {
+				this._activeFilterSig = sig;
+				this.renderList();
+			}
+		} else if (this._activeFilterSig != null) {
+			this._activeFilterSig = null;
 		}
 		this.refreshSlotBadges();
 		const auto = Config.get("loraDockAuto", "true") !== "false";
