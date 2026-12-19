@@ -2851,9 +2851,6 @@ button.dbtags-ac-lora-apply {
 	font-family: inherit;
 	font-size: 11px;
 }
-.dbtags-ac-loradock-bindrow {
-	padding-top: 4px;
-}
 .dbtags-ac-loradock-bindbtn {
 	flex: 1;
 	min-width: 0;
@@ -2925,9 +2922,6 @@ button.dbtags-ac-lora-apply {
 	box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
 }
 
-.dbtags-ac-loradock-tilerow {
-	padding-top: 4px;
-}
 .dbtags-ac-loradock-tilesize {
 	flex: 1;
 	min-width: 0;
@@ -2966,4 +2960,48 @@ button.dbtags-ac-lora-apply {
 .dbtags-ac-loradock-tilesize-btn:disabled {
 	opacity: 0.35;
 	cursor: default;
+}
+
+/* v0.6.0 single toolbar row: 强度 + 提示词绑定 + 大小 ▲▼ */
+.dbtags-ac-loradock-row.dbtags-ac-loradock-tools {
+	flex-wrap: nowrap;
+	gap: 4px;
+	padding: 5px 8px 0;
+	min-width: 0;
+}
+.dbtags-ac-loradock-tools .dbtags-ac-loradock-lbl {
+	flex: none;
+	font-size: 10px;
+	white-space: nowrap;
+}
+.dbtags-ac-loradock-tools .dbtags-ac-loradock-strength {
+	flex: none;
+	width: 46px;
+	padding: 2px 4px;
+}
+.dbtags-ac-loradock-tools .dbtags-ac-loradock-bindbtn {
+	flex: 1 1 44px;
+	min-width: 0;
+	padding: 2px 5px;
+}
+.dbtags-ac-loradock-tools .dbtags-ac-loradock-pos {
+	flex: none;
+	max-width: 56px;
+	padding: 1px 2px;
+	font-size: 10px;
+}
+.dbtags-ac-loradock-tools .dbtags-ac-loradock-btn {
+	flex: none;
+	width: 20px;
+	height: 20px;
+}
+.dbtags-ac-loradock-tools .dbtags-ac-loradock-tilesize-btn {
+	width: 22px;
+	height: 20px;
+}
+.dbtags-ac-loradock-tilesize-group {
+	flex: none;
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
 }

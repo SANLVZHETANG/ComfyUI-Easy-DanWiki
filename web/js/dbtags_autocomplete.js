@@ -17,7 +17,7 @@ store actually changes (rebuild -> users re-fetch ~25MB by design); bump
 ASSET_V for any CSS/theming change (only ~66KB). Pure-js fixes need neither
 (ComfyUI serves this file itself with ETag/Last-Modified). */
 const DATA_V = "v0.4.7e";
-const ASSET_V = "a60";
+const ASSET_V = "a61";
 /* v0.5: image-POOL cache generation, decoupled from DATA_V (index).
    Every /dbtags/image URL carries &v=<IMG_V>; bump when the packs
    change (re-cuts, install-fixes, cache pollution) - pack refreshes
@@ -8173,11 +8173,6 @@ class LoraDock {
 				}
 			}
 		};
-		const strengthRow = $el("div.dbtags-ac-loradock-row", {}, [
-			$el("span.dbtags-ac-loradock-lbl", { textContent: "强度" }),
-			this.strength,
-		]);
-
 		this.bindBtn = $el("button.dbtags-ac-loradock-bindbtn", {
 			type: "button", textContent: "未绑定",
 			title: "先点一下要绑定的提示词框，再点这里绑定；触发词将自动写入该框的开头或结尾",
@@ -8194,11 +8189,11 @@ class LoraDock {
 			showLoraToast(`已绑定提示词框：${info.label}`);
 		};
 		this.bindPos = $el("select.dbtags-ac-loradock-pos", {
-			title: "绑定后触发词放在提示词的开头/结尾",
+			title: "触发词位置：最后 / 最前（绑定框或未绑定插入都生效）",
 		});
 		this.bindPos.append(
-			$el("option", { value: "end", textContent: "放到最后" }),
-			$el("option", { value: "start", textContent: "放到最前" }),
+			$el("option", { value: "end", textContent: "最后" }),
+			$el("option", { value: "start", textContent: "最前" }),
 		);
 		this.bindPos.value = Config.get("loraPromptPos", "end") === "start" ? "start" : "end";
 		this.bindPos.onchange = () => {
@@ -8214,13 +8209,6 @@ class LoraDock {
 			this.refreshBindUI();
 			showLoraToast("已解除提示词框绑定");
 		};
-		const bindRow = $el("div.dbtags-ac-loradock-row.dbtags-ac-loradock-bindrow", {}, [
-			$el("span.dbtags-ac-loradock-lbl", { textContent: "提示词" }),
-			this.bindBtn,
-			this.bindPos,
-			this.bindClear,
-		]);
-
 		this.tileSize = Math.max(72, Math.min(220, Math.round(cfgFloat("loraDockTileSize", 104))));
 		const applyTile = (v) => {
 			this.tileSize = Math.max(72, Math.min(220, Math.round(Number(v) || 104)));
@@ -8235,10 +8223,19 @@ class LoraDock {
 		});
 		this.tileSizeUp.onclick = (e) => { e.stopPropagation(); applyTile(this.tileSize + 8); };
 		this.tileSizeDown.onclick = (e) => { e.stopPropagation(); applyTile(this.tileSize - 8); };
-		this.tileRow = $el("div.dbtags-ac-loradock-row.dbtags-ac-loradock-tilerow", {}, [
+		this.tileSizeGroup = $el("span.dbtags-ac-loradock-tilesize-group", {}, [
 			$el("span.dbtags-ac-loradock-lbl", { textContent: "大小" }),
 			this.tileSizeUp,
 			this.tileSizeDown,
+		]);
+		this.toolRow = $el("div.dbtags-ac-loradock-row.dbtags-ac-loradock-tools", {}, [
+			$el("span.dbtags-ac-loradock-lbl", { textContent: "强度" }),
+			this.strength,
+			$el("span.dbtags-ac-loradock-lbl", { textContent: "提示词" }),
+			this.bindBtn,
+			this.bindPos,
+			this.bindClear,
+			this.tileSizeGroup,
 		]);
 
 		this.list = $el("div.dbtags-ac-loradock-list");
@@ -8248,7 +8245,7 @@ class LoraDock {
 		this.resizeHandle = $el("div.dbtags-ac-loradock-resize", {
 			title: "拖动调整窗口大小",
 		});
-		this.panel.append(this.head, this.search, this.filterRow, strengthRow, bindRow, this.tileRow, this.list, this.hint, this.resizeHandle);
+		this.panel.append(this.head, this.search, this.filterRow, this.toolRow, this.list, this.hint, this.resizeHandle);
 		this.applyTileSize();
 		this.refreshBindUI();
 
@@ -8778,7 +8775,7 @@ class LoraDock {
 		this.hideHoverPreview();
 		if (!this.list) return;
 		this.list.classList.toggle("is-tiles", this.view === "tiles");
-		if (this.tileRow) this.tileRow.style.display = this.view === "tiles" ? "" : "none";
+		if (this.tileSizeGroup) this.tileSizeGroup.style.display = this.view === "tiles" ? "" : "none";
 		this.applyTileSize();
 		if (this.listBtn) this.listBtn.classList.toggle("is-active", this.view === "list");
 		if (this.tilesBtn) this.tilesBtn.classList.toggle("is-active", this.view === "tiles");
