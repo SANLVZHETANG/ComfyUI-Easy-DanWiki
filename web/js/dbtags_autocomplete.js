@@ -17,7 +17,7 @@ store actually changes (rebuild -> users re-fetch ~25MB by design); bump
 ASSET_V for any CSS/theming change (only ~66KB). Pure-js fixes need neither
 (ComfyUI serves this file itself with ETag/Last-Modified). */
 const DATA_V = "v0.4.7e";
-const ASSET_V = "a72";
+const ASSET_V = "a73";
 /* v0.5: image-POOL cache generation, decoupled from DATA_V (index).
    Every /dbtags/image URL carries &v=<IMG_V>; bump when the packs
    change (re-cuts, install-fixes, cache pollution) - pack refreshes
@@ -8325,14 +8325,15 @@ class LoraDock {
 		this.panel = $el("div.dbtags-ac-loradock");
 		const title = $el("span.dbtags-ac-loradock-title", { textContent: "LoRA" });
 		this.targetEl = $el("span.dbtags-ac-loradock-target", { textContent: "" });
-		this.listBtn = $el("button.dbtags-ac-loradock-btn.dbtags-ac-loradock-view", {
-			type: "button", textContent: "☰", title: "列表视图",
+		this.viewBtn = $el("button.dbtags-ac-loradock-btn.dbtags-ac-loradock-view", {
+			type: "button",
+			textContent: this.view === "list" ? "☰" : "▦",
+			title: this.view === "list" ? "视图：列表（点击切换到平铺）" : "视图：平铺（点击切换到列表）",
 		});
-		this.listBtn.onclick = (e) => { e.stopPropagation(); this.setView("list"); };
-		this.tilesBtn = $el("button.dbtags-ac-loradock-btn.dbtags-ac-loradock-view", {
-			type: "button", textContent: "▦", title: "平铺视图（点击激活，滚轮调强度）",
-		});
-		this.tilesBtn.onclick = (e) => { e.stopPropagation(); this.setView("tiles"); };
+		this.viewBtn.onclick = (e) => {
+			e.stopPropagation();
+			this.setView(this.view === "tiles" ? "list" : "tiles");
+		};
 		const rescanBtn = $el("button.dbtags-ac-loradock-btn", {
 			type: "button", textContent: "↻", title: "重新扫描 LoRA",
 		});
@@ -8348,7 +8349,7 @@ class LoraDock {
 			this.collapse(true);
 		};
 		this.head = $el("div.dbtags-ac-loradock-head", {}, [
-			title, this.targetEl, this.listBtn, this.tilesBtn, rescanBtn, collapseBtn,
+			title, this.targetEl, this.viewBtn, rescanBtn, collapseBtn,
 		]);
 		this.search = $el("input.dbtags-ac-loradock-search", {
 			type: "search",
@@ -9072,8 +9073,14 @@ class LoraDock {
 		this.list.classList.toggle("is-tiles", this.view === "tiles");
 		if (this.tileSizeGroup) this.tileSizeGroup.style.display = this.view === "tiles" ? "" : "none";
 		this.applyTileSize();
-		if (this.listBtn) this.listBtn.classList.toggle("is-active", this.view === "list");
-		if (this.tilesBtn) this.tilesBtn.classList.toggle("is-active", this.view === "tiles");
+		if (this.viewBtn) {
+			const tiles = this.view === "tiles";
+			const icon = tiles ? "▦" : "☰";
+			const tip = tiles ? "视图：平铺（点击切换到列表）" : "视图：列表（点击切换到平铺）";
+			if (this.viewBtn.textContent !== icon) this.viewBtn.textContent = icon;
+			if (this.viewBtn.title !== tip) this.viewBtn.title = tip;
+			this.viewBtn.setAttribute("aria-label", tip);
+		}
 		const { node, slots } = this.getTargetState();
 		this.refreshTargetWarning(node);
 		const wsCfg = loraWheelStepsCfg();
