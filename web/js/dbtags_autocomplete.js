@@ -17,7 +17,7 @@ store actually changes (rebuild -> users re-fetch ~25MB by design); bump
 ASSET_V for any CSS/theming change (only ~66KB). Pure-js fixes need neither
 (ComfyUI serves this file itself with ETag/Last-Modified). */
 const DATA_V = "v0.4.7e";
-const ASSET_V = "a68";
+const ASSET_V = "a69";
 /* v0.5: image-POOL cache generation, decoupled from DATA_V (index).
    Every /dbtags/image URL carries &v=<IMG_V>; bump when the packs
    change (re-cuts, install-fixes, cache pollution) - pack refreshes
@@ -8258,6 +8258,9 @@ class LoraDock {
 		this._x = 0;
 		this._y = 0;
 		this._hintTimer = 0;
+		this._wheelAcc = 0;
+		this._wheelDir = 0;
+		this._wheelTimer = 0;
 
 		// collapsed edge tab
 		this.tab = $el("button.dbtags-ac-loradock-tab", {
@@ -8335,8 +8338,21 @@ class LoraDock {
 
 		this.strength = $el("input.dbtags-ac-loradock-strength", {
 			type: "number", min: "0", max: "2", step: "0.05",
+			title: "强度 0–2：滚轮 ±0.5（按住 Shift 精调 ±0.05），也可直接输入任意值",
 		});
 		this.strength.value = String(cfgFloat("loraStrength", 0.8));
+		this.strength.addEventListener("wheel", (e) => {
+			if (!e.deltaY) return;
+			e.preventDefault();
+			e.stopPropagation();
+			const w = this.wheelDeltaSteps(e);
+			if (!w) return;
+			const cur = parseFloat(this.strength.value);
+			const base = Number.isFinite(cur) ? cur : cfgFloat("loraStrength", 0.8);
+			const next = Math.max(0, Math.min(2, Math.round((base + w.dir * w.step * w.steps) * 100) / 100));
+			this.strength.value = String(next);
+			this.strength.dispatchEvent(new Event("change", { bubbles: true }));
+		}, { passive: false });
 		this.strength.onchange = () => {
 			const v = parseFloat(this.strength.value);
 			if (!Number.isFinite(v)) {
@@ -9050,7 +9066,7 @@ class LoraDock {
 				const multi = versions.length > 1;
 				const prefVer = multi ? this.preferredVersion(it, node) : null;
 				const tile = $el("div.dbtags-ac-loradock-tile", {
-					title: `点击激活/再点关闭 ${it.name} · 鼠标滚轮调强度`
+					title: `点击激活/再点关闭 ${it.name} · 鼠标滚轮 ±0.5 调强度（Shift ±0.05 精调）`
 						+ (multi ? " · 点 eN 选择 epoch 版本" : ""),
 				});
 				tile.dataset.loraFile = it.file;
@@ -9140,9 +9156,12 @@ class LoraDock {
 				};
 				tile.addEventListener("wheel", (e) => {
 					if (e.target.closest?.("select, input, button")) return;
+					if (!e.deltaY) return;
 					e.preventDefault();
 					e.stopPropagation();
-					this.adjustStrengthForItem(it, (e.deltaY < 0 ? 1 : -1) * 0.05);
+					const w = this.wheelDeltaSteps(e);
+					if (!w) return;
+					this.adjustStrengthForItem(it, w.dir * w.step * w.steps);
 				}, { passive: false });
 				this.list.append(tile);
 			}
@@ -9325,6 +9344,32 @@ class LoraDock {
 		if (res.ok && res.slotIndex) this.activeSlot = res.slotIndex;
 		this.syncTarget();
 		this.renderList();
+	}
+
+	wheelDeltaSteps(e) {
+		if (!e || !e.deltaY) return null;
+		const dir = e.deltaY < 0 ? 1 : -1;
+		let amt = Math.abs(e.deltaY);
+		if (e.deltaMode === 1) amt *= 40;
+		else if (e.deltaMode === 2) amt *= 400;
+		if (!(amt > 0)) amt = 100;
+		if (this._wheelDir !== dir) {
+			this._wheelDir = dir;
+			this._wheelAcc = 0;
+		}
+		clearTimeout(this._wheelTimer);
+		this._wheelTimer = setTimeout(() => {
+			this._wheelAcc = 0;
+			this._wheelDir = 0;
+		}, 350);
+		if (amt < 50) {
+			this._wheelAcc = (this._wheelAcc || 0) + amt;
+			if (this._wheelAcc < 50) return null;
+			amt = this._wheelAcc;
+			this._wheelAcc = 0;
+		}
+		const steps = Math.max(1, Math.round(amt / 100));
+		return { dir, steps, step: e.shiftKey ? 0.05 : 0.5 };
 	}
 
 	adjustStrengthForItem(it, delta) {
@@ -9515,6 +9560,8 @@ class LoraDock {
 		this.hideHoverPreview();
 		clearInterval(this._timer);
 		clearTimeout(this._hintTimer);
+		clearTimeout(this._wheelTimer);
+		this._wheelTimer = 0;
 		document.removeEventListener("keydown", this._onKey, true);
 		window.removeEventListener("resize", this._onWinResize);
 		if (this._hoverCard) {
