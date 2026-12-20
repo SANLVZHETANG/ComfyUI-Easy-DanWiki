@@ -17,7 +17,7 @@ store actually changes (rebuild -> users re-fetch ~25MB by design); bump
 ASSET_V for any CSS/theming change (only ~66KB). Pure-js fixes need neither
 (ComfyUI serves this file itself with ETag/Last-Modified). */
 const DATA_V = "v0.4.7e";
-const ASSET_V = "a69";
+const ASSET_V = "a70";
 /* v0.5: image-POOL cache generation, decoupled from DATA_V (index).
    Every /dbtags/image URL carries &v=<IMG_V>; bump when the packs
    change (re-cuts, install-fixes, cache pollution) - pack refreshes
@@ -8338,7 +8338,7 @@ class LoraDock {
 
 		this.strength = $el("input.dbtags-ac-loradock-strength", {
 			type: "number", min: "0", max: "2", step: "0.05",
-			title: "强度 0–2：滚轮 ±0.5（按住 Shift 精调 ±0.05），也可直接输入任意值",
+			title: "强度 0–2：滚轮 ±0.03（按住 Shift 快调 ±0.5），也可直接输入任意值",
 		});
 		this.strength.value = String(cfgFloat("loraStrength", 0.8));
 		this.strength.addEventListener("wheel", (e) => {
@@ -9066,7 +9066,7 @@ class LoraDock {
 				const multi = versions.length > 1;
 				const prefVer = multi ? this.preferredVersion(it, node) : null;
 				const tile = $el("div.dbtags-ac-loradock-tile", {
-					title: `点击激活/再点关闭 ${it.name} · 鼠标滚轮 ±0.5 调强度（Shift ±0.05 精调）`
+					title: `点击激活/再点关闭 ${it.name} · 鼠标滚轮 ±0.03 调强度（Shift ±0.5 快调）`
 						+ (multi ? " · 点 eN 选择 epoch 版本" : ""),
 				});
 				tile.dataset.loraFile = it.file;
@@ -9369,7 +9369,7 @@ class LoraDock {
 			this._wheelAcc = 0;
 		}
 		const steps = Math.max(1, Math.round(amt / 100));
-		return { dir, steps, step: e.shiftKey ? 0.05 : 0.5 };
+		return { dir, steps, step: e.shiftKey ? 0.5 : 0.03 };
 	}
 
 	adjustStrengthForItem(it, delta) {
