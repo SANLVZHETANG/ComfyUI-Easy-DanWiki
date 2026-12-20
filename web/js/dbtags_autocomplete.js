@@ -17,7 +17,7 @@ store actually changes (rebuild -> users re-fetch ~25MB by design); bump
 ASSET_V for any CSS/theming change (only ~66KB). Pure-js fixes need neither
 (ComfyUI serves this file itself with ETag/Last-Modified). */
 const DATA_V = "v0.4.7e";
-const ASSET_V = "a70";
+const ASSET_V = "a71";
 /* v0.5: image-POOL cache generation, decoupled from DATA_V (index).
    Every /dbtags/image URL carries &v=<IMG_V>; bump when the packs
    change (re-cuts, install-fixes, cache pollution) - pack refreshes
@@ -283,6 +283,16 @@ const Config = {
 function cfgFloat(k, dflt) {
 	const v = parseFloat(Config.get(k, ""));
 	return Number.isFinite(v) ? v : dflt;
+}
+
+/* v0.6.0: LoRA strength wheel steps (settable in 设置和外观 -> LoRA 资产库) */
+function loraWheelStepsCfg() {
+	const step = cfgFloat("loraWheelStep", 0.03);
+	const fast = cfgFloat("loraWheelFastStep", 0.5);
+	return {
+		step: Math.max(0.001, Math.min(1, step)),
+		fast: Math.max(0.001, Math.min(2, fast)),
+	};
 }
 
 /* HUD keeps its own translucency; unset ("" ) => follow the global 不透明度 */
@@ -4157,6 +4167,8 @@ const SETTING_DEFS = {
 	loraGate: "true",
 	loraInsert: "trigger",
 	loraStrength: 0.8,
+	loraWheelStep: 0.03,
+	loraWheelFastStep: 0.5,
 	loraPreview: "true",
 	loraTopN: 8,
 	loraGenPrompt: "{trigger}, masterpiece, best quality, solo, upper body, looking at viewer, simple background",
@@ -6189,6 +6201,8 @@ const HELP = {
 	loraGate: "输入 lora:/lo:/LoRA： 打开 LoRA 候选；<lora: 开头进入 <lora:路径:强度> 语法模式。",
 	loraInsert: "Enter 插入内容：触发词（原生提示词有效）；触发词+前 N tag；<lora:...> 语法（需 wildcard 解析节点）；两者。Shift+Enter 插入相对路径给 LoraLoader。",
 	loraStrength: "预览生成和 <lora:...:强度> 插入使用的默认强度。",
+	loraWheelStep: "平铺卡片和强度输入框上滚轮每格调整 LoRA 强度的步进（默认 0.03）。",
+	loraWheelFastStep: "按住 Shift 滚轮时的快速步进（默认 0.5）。",
 	loraTopN: "读取 ss_tag_frequency 里出现次数最多的前 N 个 tag，用于详情展示、trigger_all 和 {top_tags}。",
 	loraGenPrompt: "预览图正向提示词模板；{trigger}=主触发词，{top_tags}=前 N 高频 tag。",
 	loraGenNeg: "预览图负向提示词。",
@@ -7456,6 +7470,10 @@ class Styler {
 				["a1111+trigger", "<lora:...> + 触发词"],
 			], "trigger"),
 			this.#floatRow("LoRA 强度", "loraStrength", 0.8, 0, 2, 0.05),
+			this.#floatRow("滚轮步进", "loraWheelStep", 0.03, 0.001, 1, 0.01,
+				"平铺卡片和强度框上滚轮每格调整 LoRA 强度的步进（默认 0.03）"),
+			this.#floatRow("Shift 快调步进", "loraWheelFastStep", 0.5, 0.01, 2, 0.05,
+				"按住 Shift 滚轮时的快速步进（默认 0.5）"),
 			this.#numRow("高频 tag 数 N", "loraTopN", 8),
 			this.#boolRow("候选显示预览缩略图", "loraPreview", "true"),
 			this.#boolRow("悬浮 LoRA 面板（可收起）", "loraDock", "true"),
@@ -8338,7 +8356,7 @@ class LoraDock {
 
 		this.strength = $el("input.dbtags-ac-loradock-strength", {
 			type: "number", min: "0", max: "2", step: "0.05",
-			title: "强度 0–2：滚轮 ±0.03（按住 Shift 快调 ±0.5），也可直接输入任意值",
+			title: "强度 0–2：滚轮调强度（Shift 快调），也可直接输入任意值",
 		});
 		this.strength.value = String(cfgFloat("loraStrength", 0.8));
 		this.strength.addEventListener("wheel", (e) => {
@@ -9028,6 +9046,10 @@ class LoraDock {
 		if (this.tilesBtn) this.tilesBtn.classList.toggle("is-active", this.view === "tiles");
 		const { node, slots } = this.getTargetState();
 		this.refreshTargetWarning(node);
+		const wsCfg = loraWheelStepsCfg();
+		if (this.strength) {
+			this.strength.title = `强度 0–2：滚轮 ±${wsCfg.step}（按住 Shift 快调 ±${wsCfg.fast}），也可直接输入任意值`;
+		}
 		const favCount = this.items.filter((it) => loraFavIs(it)).length;
 		const activeCount = this.activeItems(node, slots).length;
 		if (this.filterAllBtn) this.filterAllBtn.classList.toggle("is-active", this.filter === "all");
@@ -9066,7 +9088,7 @@ class LoraDock {
 				const multi = versions.length > 1;
 				const prefVer = multi ? this.preferredVersion(it, node) : null;
 				const tile = $el("div.dbtags-ac-loradock-tile", {
-					title: `点击激活/再点关闭 ${it.name} · 鼠标滚轮 ±0.03 调强度（Shift ±0.5 快调）`
+					title: `点击激活/再点关闭 ${it.name} · 鼠标滚轮 ±${wsCfg.step} 调强度（Shift ±${wsCfg.fast} 快调）`
 						+ (multi ? " · 点 eN 选择 epoch 版本" : ""),
 				});
 				tile.dataset.loraFile = it.file;
@@ -9369,7 +9391,8 @@ class LoraDock {
 			this._wheelAcc = 0;
 		}
 		const steps = Math.max(1, Math.round(amt / 100));
-		return { dir, steps, step: e.shiftKey ? 0.5 : 0.03 };
+		const wcfg = loraWheelStepsCfg();
+		return { dir, steps, step: e.shiftKey ? wcfg.fast : wcfg.step };
 	}
 
 	adjustStrengthForItem(it, delta) {
