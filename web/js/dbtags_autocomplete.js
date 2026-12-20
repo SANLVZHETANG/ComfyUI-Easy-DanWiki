@@ -17,7 +17,7 @@ store actually changes (rebuild -> users re-fetch ~25MB by design); bump
 ASSET_V for any CSS/theming change (only ~66KB). Pure-js fixes need neither
 (ComfyUI serves this file itself with ETag/Last-Modified). */
 const DATA_V = "v0.4.7e";
-const ASSET_V = "a71";
+const ASSET_V = "a72";
 /* v0.5: image-POOL cache generation, decoupled from DATA_V (index).
    Every /dbtags/image URL carries &v=<IMG_V>; bump when the packs
    change (re-cuts, install-fixes, cache pollution) - pack refreshes
@@ -2299,6 +2299,32 @@ function loraFavFirstSort(a, b) {
 	return String(a.name || "").localeCompare(String(b.name || ""));
 }
 
+/* ---- v0.6.0 per-LoRA strength memory (survives closing / re-adding) ---- */
+function loraStrengthMap() {
+	try {
+		const o = JSON.parse(Config.get("loraStrengthMemory", "{}") || "{}");
+		return o && typeof o === "object" && !Array.isArray(o) ? o : {};
+	} catch (e) {
+		return {};
+	}
+}
+
+function loraStrengthRecall(it) {
+	if (!it) return null;
+	const v = loraStrengthMap()[loraFavKey(it)];
+	const n = typeof v === "number" ? v : parseFloat(v);
+	return Number.isFinite(n) ? Math.max(0, Math.min(2, n)) : null;
+}
+
+function loraStrengthRemember(it, strength) {
+	if (!it) return;
+	const n = Number(strength);
+	if (!Number.isFinite(n)) return;
+	const m = loraStrengthMap();
+	m[loraFavKey(it)] = Math.round(Math.max(0, Math.min(2, n)) * 100) / 100;
+	try { Config.set("loraStrengthMemory", JSON.stringify(m)); } catch (e) { void 0; }
+}
+
 /* ---- v0.6.0 LoRA epoch pick: remember chosen epoch per logical LoRA ---- */
 function loraEpochPickMap() {
 	try {
@@ -4169,6 +4195,7 @@ const SETTING_DEFS = {
 	loraStrength: 0.8,
 	loraWheelStep: 0.03,
 	loraWheelFastStep: 0.5,
+	loraStrengthMemory: "{}",
 	loraPreview: "true",
 	loraTopN: 8,
 	loraGenPrompt: "{trigger}, masterpiece, best quality, solo, upper body, looking at viewer, simple background",
@@ -8390,6 +8417,9 @@ class LoraDock {
 					markLoraNodeDirty(node);
 					touchLoraEntry(node, normLoraPath(loraSlotValue(slot)));
 					this.refreshSlotBadges();
+					const skey = normLoraPath(loraSlotValue(slot));
+					const sitem = this.items.find((x) => loraSlotItemFiles(x).has(skey));
+					if (sitem) loraStrengthRemember(sitem, c);
 					this.setHint(`强度 ${c.toFixed(2)}`);
 				}
 			}
@@ -9277,6 +9307,7 @@ class LoraDock {
 
 	deactivateSlot(node, slot, it) {
 		if (!node || !slot) return;
+		loraStrengthRemember(it, loraSlotStrength(slot));
 		if (loraNodeSlotCountWidget(node)) {
 			const entries = loraActiveEntries(node);
 			const files = loraSlotItemFiles(it);
@@ -9309,6 +9340,10 @@ class LoraDock {
 		let s = parseFloat(this.strength.value);
 		if (!Number.isFinite(s)) s = cfgFloat("loraStrength", 0.8);
 		s = Math.max(0, Math.min(2, Math.round(s * 100) / 100));
+		if (!(node && rawSlot)) {
+			const mem = loraStrengthRecall(it);
+			if (mem != null) s = mem;
+		}
 		if (node && rawSlot) {
 			const active = loraSlotActive(rawSlot);
 			const slotFile = normLoraPath(loraSlotValue(rawSlot));
@@ -9330,6 +9365,7 @@ class LoraDock {
 					}
 					this.activeSlot = res.slotIndex;
 					delete this._savedStrength[key];
+					loraStrengthRemember(it, targetStrength);
 					const tr = insertTextOrCopy(it.trigger || it.name || "");
 					const tm = tr === "inserted" ? " · 已插入触发词"
 						: tr === "copied" ? " · 已复制触发词"
@@ -9346,6 +9382,7 @@ class LoraDock {
 				const res = applyLoraToNode(node, it, ver, keepStrength);
 				if (res.ok) {
 					this.activeSlot = res.slotIndex;
+					loraStrengthRemember(it, keepStrength);
 					showLoraToast(`已切换版本 ${it.name} → ${loraVersionLabel(ver, it)} · 槽${res.slotIndex}`);
 				} else {
 					showLoraToast(res.error || "切换版本失败");
@@ -9363,6 +9400,7 @@ class LoraDock {
 		// not loaded -> append/auto-grow (or LRU replace when 16 full)
 		Config.set("loraStrength", String(s));
 		const res = quickApplyLora(it, ver, { strength: s });
+		if (res.ok) loraStrengthRemember(it, s);
 		if (res.ok && res.slotIndex) this.activeSlot = res.slotIndex;
 		this.syncTarget();
 		this.renderList();
@@ -9412,6 +9450,7 @@ class LoraDock {
 			}
 			this.activeSlot = slot.index;
 			touchLoraEntry(node, normLoraPath(loraSlotValue(slot)));
+			loraStrengthRemember(it, next);
 			if (document.activeElement !== this.strength) this.strength.value = String(next);
 			Config.set("loraStrength", String(next));
 			this.setHint(`${it.name} · ${slots.length > 1 ? `槽${slot.index} ` : ""}强度 ${next.toFixed(2)}`);
@@ -9424,6 +9463,7 @@ class LoraDock {
 		const next = Math.max(0, Math.min(2, Math.round((base + delta) * 100) / 100));
 		this.strength.value = String(next);
 		Config.set("loraStrength", String(next));
+		loraStrengthRemember(it, next);
 		this.setHint(`${it.name} · 待激活强度 ${next.toFixed(2)}`);
 		this.showPreview(it);
 	}

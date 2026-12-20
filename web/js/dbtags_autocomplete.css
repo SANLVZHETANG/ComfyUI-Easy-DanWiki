@@ -2997,8 +2997,16 @@ button.dbtags-ac-lora-apply {
 }
 .dbtags-ac-loradock-tools .dbtags-ac-loradock-strength {
 	flex: none;
-	width: 46px;
+	width: 50px;
 	padding: 2px 4px;
+	text-align: center;
+	-moz-appearance: textfield;
+	appearance: textfield;
+}
+.dbtags-ac-loradock-strength::-webkit-inner-spin-button,
+.dbtags-ac-loradock-strength::-webkit-outer-spin-button {
+	-webkit-appearance: none;
+	margin: 0;
 }
 .dbtags-ac-loradock-tools .dbtags-ac-loradock-bindbtn {
 	flex: 1 1 44px;
