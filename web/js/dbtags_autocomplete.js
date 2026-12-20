@@ -17,7 +17,7 @@ store actually changes (rebuild -> users re-fetch ~25MB by design); bump
 ASSET_V for any CSS/theming change (only ~66KB). Pure-js fixes need neither
 (ComfyUI serves this file itself with ETag/Last-Modified). */
 const DATA_V = "v0.4.7e";
-const ASSET_V = "a67";
+const ASSET_V = "a68";
 /* v0.5: image-POOL cache generation, decoupled from DATA_V (index).
    Every /dbtags/image URL carries &v=<IMG_V>; bump when the packs
    change (re-cuts, install-fixes, cache pollution) - pack refreshes
@@ -4457,9 +4457,88 @@ function copyText(text) {
 const HUD_KEEP_SEL = ".dbtags-ac-hud, .dbtags-ac-hud-ball, .dbtags-ac-imgcard, .dbtags-ac-wrap, .dbtags-ac-gb";
 let _hudPtrIn = false;
 let _hudGateTimer = 0;
+/* v0.6.0: pointer travel bridge between the autocomplete popup and the HUD.
+   While the cursor crosses the canvas gap between them, keep the HUD alive
+   even if the focus gate is not active (edit-only mode) instead of hiding
+   after the old 180ms leave grace. */
+let _hudTravel = null;
+let _hudTravelTimer = 0;
+let _hudTravelStopTimer = 0;
 
 function hudInKeepScope(t) {
 	return !!(t && t.closest && t.closest(HUD_KEEP_SEL));
+}
+
+function hudKeepRect(t) {
+	const el = t && t.closest ? t.closest(HUD_KEEP_SEL) : null;
+	if (!el) return null;
+	const r = el.getBoundingClientRect();
+	if (r.width <= 1 || r.height <= 1) return null;
+	return { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+}
+
+function hudVisibleKeepRects() {
+	const out = [];
+	for (const sel of [".dbtags-ac-wrap", ".dbtags-ac-hud", ".dbtags-ac-gb", ".dbtags-ac-imgcard", ".dbtags-ac-hud-ball"]) {
+		document.querySelectorAll(sel).forEach((el) => {
+			if (!el || el.classList.contains("dbtags-ac-hud--gated")) return;
+			const cs = getComputedStyle(el);
+			if (cs.display === "none" || cs.visibility === "hidden") return;
+			const r = el.getBoundingClientRect();
+			if (r.width <= 1 || r.height <= 1) return;
+			out.push({ left: r.left, top: r.top, right: r.right, bottom: r.bottom });
+		});
+	}
+	return out;
+}
+
+function hudEndTravel(hideDelay = -1) {
+	_hudTravel = null;
+	clearTimeout(_hudTravelTimer);
+	clearTimeout(_hudTravelStopTimer);
+	_hudTravelTimer = 0;
+	_hudTravelStopTimer = 0;
+	if (hideDelay >= 0) scheduleHudGate(hideDelay);
+}
+
+function hudStartTravel(fromRect) {
+	const rects = hudVisibleKeepRects();
+	const targets = rects.filter((r) => {
+		if (!fromRect) return true;
+		const cx = (fromRect.left + fromRect.right) / 2;
+		const cy = (fromRect.top + fromRect.bottom) / 2;
+		return !(cx >= r.left && cx <= r.right && cy >= r.top && cy <= r.bottom);
+	});
+	clearTimeout(_hudTravelTimer);
+	clearTimeout(_hudTravelStopTimer);
+	_hudTravelTimer = 0;
+	_hudTravelStopTimer = 0;
+	if (!targets.length) {
+		_hudTravel = null;
+		return false;
+	}
+	_hudTravel = { from: fromRect || null, targets };
+	_hudTravelStopTimer = setTimeout(() => {
+		if (_hudTravel) hudEndTravel(0);
+	}, 800);
+	_hudTravelTimer = setTimeout(() => {
+		if (_hudTravel) hudEndTravel(0);
+	}, 5000);
+	return true;
+}
+
+function hudPointInTravel(x, y) {
+	if (!_hudTravel) return false;
+	const pad = 42;
+	const from = _hudTravel.from;
+	for (const r of _hudTravel.targets) {
+		const l = (from ? Math.min(from.left, r.left) : r.left) - pad;
+		const rr = (from ? Math.max(from.right, r.right) : r.right) + pad;
+		const t = (from ? Math.min(from.top, r.top) : r.top) - pad;
+		const b = (from ? Math.max(from.bottom, r.bottom) : r.bottom) + pad;
+		if (x >= l && x <= rr && y >= t && y <= b) return true;
+	}
+	return false;
 }
 
 function hudPromptEditing() {
@@ -4475,6 +4554,7 @@ function hudGateAllowed() {
 	if (_styler && _styler._hudPreview) return true;   // live preview in settings stays visible
 	if (hudPromptEditing()) return true;
 	if (_hudPtrIn) return true;                        // interacting with HUD / popup
+	if (_hudTravel) return true;                       // crossing popup <-> HUD gap
 	return hudInKeepScope(document.activeElement);
 }
 
@@ -4668,23 +4748,74 @@ class Hud {
 		this._onGateFocus = () => scheduleHudGate(80);
 		this._onGateOver = (e) => {
 			const inside = hudInKeepScope(e.target);
-			if (inside === _hudPtrIn) return;
-			_hudPtrIn = inside;
-			scheduleHudGate(inside ? 0 : 180);
+			if (inside) {
+				if (_hudTravel) hudEndTravel();
+				if (!_hudPtrIn) {
+					_hudPtrIn = true;
+					scheduleHudGate(0);
+				}
+				return;
+			}
+			if (_hudTravel) {
+				if (hudPointInTravel(e.clientX, e.clientY)) return;
+				hudEndTravel(180);
+				return;
+			}
+			if (_hudPtrIn) {
+				_hudPtrIn = false;
+				scheduleHudGate(180);
+			}
+		};
+		this._onGateMove = (e) => {
+			const inside = hudInKeepScope(e.target);
+			if (inside) {
+				if (_hudTravel) hudEndTravel();
+				if (!_hudPtrIn) {
+					_hudPtrIn = true;
+					scheduleHudGate(0);
+				}
+				return;
+			}
+			if (_hudTravel) {
+				if (hudPointInTravel(e.clientX, e.clientY)) {
+					clearTimeout(_hudTravelStopTimer);
+					_hudTravelStopTimer = setTimeout(() => {
+						if (_hudTravel) hudEndTravel(0);
+					}, 800);
+					return;
+				}
+				hudEndTravel(150);
+				return;
+			}
+			if (_hudPtrIn) {
+				_hudPtrIn = false;
+				scheduleHudGate(180);
+			}
 		};
 		this._onGateOut = (e) => {
 			if (!hudInKeepScope(e.target) || hudInKeepScope(e.relatedTarget)) return;
 			_hudPtrIn = false;
+			const ok = hudStartTravel(hudKeepRect(e.target));
+			if (!ok) hudEndTravel();
 			scheduleHudGate(180);
 		};
 		this._onGateDown = (e) => {
-			_hudPtrIn = hudInKeepScope(e.target);
-			scheduleHudGate(_hudPtrIn ? 0 : 80);
+			const inside = hudInKeepScope(e.target);
+			if (inside) {
+				if (_hudTravel) hudEndTravel();
+				_hudPtrIn = true;
+				scheduleHudGate(0);
+			} else {
+				hudEndTravel();
+				_hudPtrIn = false;
+				scheduleHudGate(80);
+			}
 		};
 		document.addEventListener("focusin", this._onGateFocus, true);
 		document.addEventListener("focusout", this._onGateFocus, true);
 		document.addEventListener("pointerover", this._onGateOver, true);
 		document.addEventListener("pointerout", this._onGateOut, true);
+		document.addEventListener("pointermove", this._onGateMove, true);
 		document.addEventListener("pointerdown", this._onGateDown, true);
 		this.syncGate(true);
 	}
@@ -5316,10 +5447,16 @@ class Hud {
 			document.removeEventListener("focusout", this._onGateFocus, true);
 			document.removeEventListener("pointerover", this._onGateOver, true);
 			document.removeEventListener("pointerout", this._onGateOut, true);
+			document.removeEventListener("pointermove", this._onGateMove, true);
 			document.removeEventListener("pointerdown", this._onGateDown, true);
 		}
 		clearTimeout(_hudGateTimer);
 		_hudGateTimer = 0;
+		_hudTravel = null;
+		clearTimeout(_hudTravelTimer);
+		clearTimeout(_hudTravelStopTimer);
+		_hudTravelTimer = 0;
+		_hudTravelStopTimer = 0;
 		_hudPtrIn = false;
 		this.el.remove();
 		this.ball.remove();
@@ -6765,7 +6902,7 @@ class Styler {
 			$el("button.dbtags-ac-styler-btn", { textContent: labelText, title: "取消独立设置，跟随候选列表", onclick }),
 		]);
 		hudRows.append(
-			this.#boolRow("只在编辑提示词时候显示悬浮窗", "hudEditOnly", "false", "开启后：只有焦点在提示词输入框（正在编辑提示词）时悬浮窗才显示；点到画布、设置等其它地方自动隐藏（悬浮球也一起隐藏），回到提示词框时恢复原样；鼠标停在悬浮窗上或操作悬浮窗时保持显示。"),
+			this.#boolRow("只在编辑提示词时候显示悬浮窗", "hudEditOnly", "false", "开启后：只有焦点在提示词输入框（正在编辑提示词）时悬浮窗才显示；点到画布、设置等其它地方自动隐藏（悬浮球也一起隐藏），回到提示词框时恢复原样；鼠标停在悬浮窗上或操作悬浮窗时保持显示；从候选列表移到悬浮窗（经过中间画布）也会保持显示。"),
 			this.#comboRow("输入候选词后", "hudOnType", [["clear", "清空详细页（变空白）"], ["keep", "保留当前详细页"]], "clear"),
 			this.#comboRow("点击X时", "hudClose", [["ball", "变为悬浮球"], ["clear", "直接关闭"]], "ball"),
 			this.#boolRow("双击标签页关闭所有标签页", "hudDblCloseAll", "false"),
