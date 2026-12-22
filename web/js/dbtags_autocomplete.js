@@ -10354,6 +10354,19 @@ class LoraDock {
 		showLoraToast(`已关闭 ${it.name}${rm.removed ? " · 已移除触发词" : ""}`);
 	}
 
+	/* Keep the 已启用 grid frozen while toggling cards inside it (close or
+	   reactivate): slots/prompt triggers change for real, badges/counts update
+	   in place, and closed cards stay until an explicit list refresh (tab
+	   switch / view toggle / search / rescan / target change). */
+	_syncAfterActiveToggle() {
+		if (this.filter === "active") {
+			const st = this.getTargetState();
+			this._activeFilterSig = this.activeFilterSig(st.node, st.slots);
+		}
+		this.syncTarget();
+		if (this.filter !== "active") this.renderList();
+	}
+
 	activateItem(it, ver, opts = {}) {
 		const { node, slots } = this.getTargetState();
 		const rawSlot = node ? findLoraSlotForItem(slots, it) : null;
@@ -10393,8 +10406,7 @@ class LoraDock {
 						: tr === "bound" ? " · 已写入绑定框" : tr === "exists" ? " · 触发词已在绑定框" : "";
 					showLoraToast(`已重新激活 ${it.name} → ${res.label}${tm}`);
 				}
-				this.syncTarget();
-				this.renderList();
+				this._syncAfterActiveToggle();
 				return;
 			}
 			// list dropdown chose a different epoch for the same item -> update version
@@ -10408,8 +10420,7 @@ class LoraDock {
 				} else {
 					showLoraToast(res.error || "切换版本失败");
 				}
-				this.syncTarget();
-				this.renderList();
+				this._syncAfterActiveToggle();
 				return;
 			}
 			// loaded -> click closes it (auto-compacts remaining slots).
@@ -10418,12 +10429,7 @@ class LoraDock {
 			// (switch tab / rescan / search / view change), so the grid does
 			// not jump under the pointer. Badges/counts still update in place.
 			this.deactivateSlot(node, rawSlot, it);
-			if (this.filter === "active") {
-				const st = this.getTargetState();
-				this._activeFilterSig = this.activeFilterSig(st.node, st.slots);
-			}
-			this.syncTarget();
-			if (this.filter !== "active") this.renderList();
+			this._syncAfterActiveToggle();
 			return;
 		}
 		// not loaded -> append/auto-grow (or LRU replace when 16 full)
@@ -10431,8 +10437,7 @@ class LoraDock {
 		const res = quickApplyLora(it, ver, { strength: s });
 		if (res.ok) loraStrengthRemember(it, s);
 		if (res.ok && res.slotIndex) this.activeSlot = res.slotIndex;
-		this.syncTarget();
-		this.renderList();
+		this._syncAfterActiveToggle();
 	}
 
 	wheelDeltaSteps(e) {
