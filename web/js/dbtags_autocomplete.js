@@ -9297,11 +9297,100 @@ class LoraDock {
 	}
 
 	refreshPresetCurrentImage() {
-		if (!this._presetCurNameEl) return;
+		// fallback label only: "当前图片" normally comes from ComfyUI's temp dir
+		if (!this._presetCurNameEl || this._presetTempPending || this._presetTempInfo) return;
 		const cur = this.presetCurrentLora();
 		const nm = cur ? (cur.name || cur.file || "未命名") : "无";
 		if (this._presetCurNameEl.textContent !== nm) this._presetCurNameEl.textContent = nm;
 		this._presetCurNameEl.title = cur ? (cur.file || cur.name || "") : "";
+	}
+
+	async fetchTempLatest() {
+		try {
+			const r = await fetch("/dbtags/temp/latest", { cache: "no-store" });
+			if (!r.ok) return null;
+			const j = await r.json().catch(() => null);
+			if (!j || !j.ok || !j.name || !j.url) return null;
+			return j;
+		} catch (e) {
+			return null;
+		}
+	}
+
+	presetThumbFromImage(img) {
+		const iw = img.naturalWidth || img.width || 1;
+		const ih = img.naturalHeight || img.height || 1;
+		const scale = Math.min(1, 220 / Math.max(iw, ih));
+		const w = Math.max(1, Math.round(iw * scale));
+		const h = Math.max(1, Math.round(ih * scale));
+		const cv = document.createElement("canvas");
+		cv.width = w;
+		cv.height = h;
+		const ctx = cv.getContext("2d");
+		ctx.fillStyle = "#ffffff";
+		ctx.fillRect(0, 0, w, h);
+		ctx.drawImage(img, 0, 0, w, h);
+		return cv.toDataURL("image/jpeg", 0.82);
+	}
+
+	loadUrlThumb(url) {
+		return new Promise((resolve) => {
+			try {
+				const img = new Image();
+				img.onload = () => {
+					try { resolve(this.presetThumbFromImage(img)); } catch (e) { resolve(null); }
+				};
+				img.onerror = () => resolve(null);
+				img.src = url;
+			} catch (e) { resolve(null); }
+		});
+	}
+
+	/* "当前图片" = newest image in ComfyUI's temp dir (first file in the folder);
+	   falls back to the current LoRA preview when the temp route has nothing. */
+	async syncPresetTempInfo(opts = {}) {
+		const win = this._presetWin;
+		if (!win) return null;
+		const seq = (this._presetSeq = (this._presetSeq || 0) + 1);
+		const info = await this.fetchTempLatest();
+		if (this._presetWin !== win || seq !== this._presetSeq) return null;
+		this._presetTempPending = false;
+		this._presetTempInfo = info;
+		const curLora = this.presetCurrentLora();
+		if (this._presetCurNameEl) {
+			if (info) {
+				const nm = info.name || "";
+				if (this._presetCurNameEl.textContent !== nm) this._presetCurNameEl.textContent = nm;
+				this._presetCurNameEl.title = nm;
+			} else {
+				const nm = curLora ? (curLora.name || curLora.file || "未命名") : "无";
+				this._presetCurNameEl.textContent = nm;
+				this._presetCurNameEl.title = curLora ? (curLora.file || curLora.name || "") : "";
+			}
+		}
+		const auto = !!opts.autoDraft && !this._presetDraftTouched;
+		const explicit = !!opts.explicit;
+		if (!auto && !explicit) return info;
+		let draft = null;
+		if (info) {
+			const data = await this.loadUrlThumb(info.url);
+			if (this._presetWin !== win || seq !== this._presetSeq) return null;
+			if (data) draft = { kind: "data", data };
+		}
+		if (!draft && curLora) draft = { kind: "lora", file: curLora.file };
+		if (!draft) {
+			if (explicit) showLoraToast("当前没有可用的图片");
+			return info;
+		}
+		if (!explicit && this._presetDraftTouched) return info;
+		this._presetDraftPreview = draft;
+		if (explicit) this._presetDraftTouched = true;
+		this.updatePresetDraftUI();
+		if (explicit) {
+			const label = info ? info.name : (curLora.name || curLora.file || "LoRA 预览");
+			showLoraToast(`已设为预览图：${label}`);
+		}
+		return info;
 	}
 
 	updatePresetDraftUI() {
@@ -9326,17 +9415,6 @@ class LoraDock {
 		}
 	}
 
-	setPresetPreviewFromCurrent() {
-		const cur = this.presetCurrentLora();
-		if (!cur) {
-			showLoraToast("当前没有可用的图片");
-			return;
-		}
-		this._presetDraftPreview = { kind: "lora", file: cur.file };
-		this.updatePresetDraftUI();
-		showLoraToast(`已设为预览图：${cur.name || cur.file}`);
-	}
-
 	readPresetImageFile(file) {
 		const fail = () => showLoraToast("图片读取失败");
 		if (!file || !/^image\//i.test(file.type || "")) {
@@ -9349,21 +9427,10 @@ class LoraDock {
 				const img = new Image();
 				img.onload = () => {
 					try {
-						const iw = img.naturalWidth || img.width || 1;
-						const ih = img.naturalHeight || img.height || 1;
-						const scale = Math.min(1, 220 / Math.max(iw, ih));
-						const w = Math.max(1, Math.round(iw * scale));
-						const h = Math.max(1, Math.round(ih * scale));
-						const cv = document.createElement("canvas");
-						cv.width = w;
-						cv.height = h;
-						const ctx = cv.getContext("2d");
-						ctx.fillStyle = "#ffffff";
-						ctx.fillRect(0, 0, w, h);
-						ctx.drawImage(img, 0, 0, w, h);
-						const data = cv.toDataURL("image/jpeg", 0.82);
+						const data = this.presetThumbFromImage(img);
 						if (!this._presetWin || !this._presetDraftThumb) return;
 						this._presetDraftPreview = { kind: "data", data };
+						this._presetDraftTouched = true;
 						this.updatePresetDraftUI();
 						showLoraToast("已选择本地图片作为预览图");
 					} catch (e) { fail(); }
@@ -9420,7 +9487,7 @@ class LoraDock {
 			const bPrev = $el("button.dbtags-ac-lorapreset-act", {
 				type: "button", textContent: "设预览", title: "把当前图片设为该预设的预览图",
 			});
-			bPrev.onclick = (e) => { e.stopPropagation(); this.setPresetPreviewById(ps.id); };
+			bPrev.onclick = (e) => { e.stopPropagation(); void this.setPresetPreviewById(ps.id); };
 			const bDel = $el("button.dbtags-ac-lorapreset-act.is-danger", {
 				type: "button", textContent: "删", title: "删除该预设",
 			});
@@ -9485,22 +9552,40 @@ class LoraDock {
 		this.renderPresetList();
 	}
 
-	setPresetPreviewById(id) {
-		const list = loraPresetList();
-		const i = list.findIndex((p) => p.id === id);
-		if (i < 0) return;
+	async setPresetPreviewById(id) {
+		const win = this._presetWin;
+		if (!win) return;
+		const info = await this.fetchTempLatest();
+		if (this._presetWin !== win) return;
 		let pv = null;
-		const cur = this.presetCurrentLora();
-		if (cur) pv = { kind: "lora", file: cur.file };
-		else if (this._presetDraftPreview) pv = { ...this._presetDraftPreview };
+		if (info) {
+			const data = await this.loadUrlThumb(info.url);
+			if (this._presetWin !== win) return;
+			if (data) pv = { kind: "data", data };
+		}
+		if (!pv) {
+			const cur = this.presetCurrentLora();
+			if (cur) pv = { kind: "lora", file: cur.file };
+			else if (this._presetDraftPreview) pv = { ...this._presetDraftPreview };
+		}
 		if (!pv) {
 			showLoraToast("当前没有可用的图片");
 			return;
 		}
+		const list = loraPresetList();
+		const i = list.findIndex((p) => p.id === id);
+		if (i < 0) return;
 		list[i] = { ...list[i], preview: pv, updatedAt: Date.now() };
 		if (!loraPresetSave(list)) {
 			showLoraToast("保存失败：本地存储空间不足");
 			return;
+		}
+		if (info) {
+			this._presetTempInfo = info;
+			if (this._presetCurNameEl) {
+				this._presetCurNameEl.textContent = info.name;
+				this._presetCurNameEl.title = info.name;
+			}
 		}
 		this.renderPresetList();
 		showLoraToast(`已将当前图片设为预设「${list[i].name}」的预览图`);
@@ -9606,8 +9691,10 @@ class LoraDock {
 		this.closeRollPanel();
 		this.hideHoverPreview();
 		this._presetDraftPreview = null;
-		const cur = this.presetCurrentLora();
-		if (cur) this._presetDraftPreview = { kind: "lora", file: cur.file };
+		this._presetDraftTouched = false;
+		this._presetTempInfo = null;
+		this._presetTempPending = true;
+		this._presetSeq = (this._presetSeq || 0) + 1;
 		const win = $el("div.dbtags-ac-lorapreset", { role: "dialog", "aria-label": "LoRA 预设" });
 		const head = $el("div.dbtags-ac-lorapreset-head");
 		const title = $el("span.dbtags-ac-lorapreset-title", { textContent: "LoRA 预设" });
@@ -9639,14 +9726,15 @@ class LoraDock {
 			this._presetDraftImg, this._presetDraftPh,
 		]);
 		this._presetCurNameEl = $el("span.dbtags-ac-lorapreset-curname");
+		this._presetCurNameEl.textContent = "读取中…";
 		const curLine = $el("div.dbtags-ac-lorapreset-curline", {}, [
 			document.createTextNode("当前图片："), this._presetCurNameEl,
 		]);
 		const setCurBtn = $el("button.dbtags-ac-lorapreset-btn", {
 			type: "button", textContent: "设为当前图片",
-			title: "把当前悬停/选中的 LoRA 图片设为预设预览图",
+			title: "把 ComfyUI temp 文件夹里最新的一张图片（第一张）设为预设预览图",
 		});
-		setCurBtn.onclick = (e) => { e.stopPropagation(); this.setPresetPreviewFromCurrent(); };
+		setCurBtn.onclick = (e) => { e.stopPropagation(); void this.syncPresetTempInfo({ explicit: true }); };
 		const pickBtn = $el("button.dbtags-ac-lorapreset-btn", {
 			type: "button", textContent: "本地图片…", title: "从本机选择一张图片作为预设预览图（自动缩略）",
 		});
@@ -9661,7 +9749,12 @@ class LoraDock {
 		const clearBtn = $el("button.dbtags-ac-lorapreset-btn", {
 			type: "button", textContent: "清除", title: "清除已选预览图（保存的预设不带预览图）",
 		});
-		clearBtn.onclick = (e) => { e.stopPropagation(); this._presetDraftPreview = null; this.updatePresetDraftUI(); };
+		clearBtn.onclick = (e) => {
+			e.stopPropagation();
+			this._presetDraftPreview = null;
+			this._presetDraftTouched = true;
+			this.updatePresetDraftUI();
+		};
 
 		const form = $el("div.dbtags-ac-lorapreset-form", {}, [
 			$el("div.dbtags-ac-lorapreset-namerow", {}, [this._presetNameInput, saveBtn]),
@@ -9682,9 +9775,9 @@ class LoraDock {
 		this.setPresetBtnActive(true);
 		this._wirePresetDrag();
 		this.updatePresetDraftUI();
-		this.refreshPresetCurrentImage();
 		this.renderPresetList();
 		this.positionPresetWin();
+		void this.syncPresetTempInfo({ autoDraft: true });
 	}
 
 	_wirePresetDrag() {
@@ -9762,6 +9855,10 @@ class LoraDock {
 		this._presetListEl = null;
 		this._presetListHead = null;
 		this._presetDraftPreview = null;
+		this._presetDraftTouched = false;
+		this._presetTempInfo = null;
+		this._presetTempPending = false;
+		this._presetSeq = (this._presetSeq || 0) + 1;
 		this.setPresetBtnActive(false);
 	}
 

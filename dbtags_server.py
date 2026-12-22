@@ -276,6 +276,46 @@ async def get_font(request):
     return resp
 
 
+@PromptServer.instance.routes.get("/dbtags/temp/latest")
+async def get_temp_latest(request):
+    """v0.6.1: metadata for the newest image in ComfyUI's temp directory
+    (usually the image that was just generated); no-store."""
+    info = _latest_temp_image()
+    if not info:
+        return web.json_response({"ok": False, "error": "no image"},
+                                 headers=_NO_STORE)
+    url = "/dbtags/temp/image?" + urllib.parse.urlencode({
+        "name": info["name"], "v": str(info["mtime_ns"])})
+    return web.json_response({
+        "ok": True, "name": info["name"], "mtime": info["mtime"],
+        "mtime_ns": info["mtime_ns"], "size": info["size"], "url": url,
+    }, headers=_NO_STORE)
+
+
+@PromptServer.instance.routes.get("/dbtags/temp/image")
+async def get_temp_image(request):
+    """Serve one image from ComfyUI's temp directory (basename + image
+    extension whitelist, path-escape guarded, no-store)."""
+    name = str(request.query.get("name", "") or "")
+    if (not name or name != os.path.basename(name) or "/" in name
+            or "\\" in name or name in (".", "..") or "\x00" in name
+            or any(ord(c) < 32 for c in name)):
+        return web.Response(status=400, text="bad name", headers=_NO_STORE)
+    ext = os.path.splitext(name)[1].lower()
+    if ext not in _TEMP_IMAGE_EXTS:
+        return web.Response(status=400, text="bad type", headers=_NO_STORE)
+    base = _comfy_temp_dir()
+    path = os.path.join(base, name)
+    if not _is_within_path(path, base) or not os.path.isfile(path):
+        return web.Response(status=404, text="no such image", headers=_NO_STORE)
+    resp = web.FileResponse(path)
+    mime = _TEMP_IMAGE_MIME.get(ext) or mimetypes.guess_type(path)[0]
+    if mime:
+        resp.headers["Content-Type"] = mime
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
 @PromptServer.instance.routes.post("/dbtags/imgpack")
 async def probe_imgpack(request):
     """v0.5 image-pack status probe. The frontend owns the full index (each
@@ -1501,6 +1541,57 @@ def _is_within_path(path, base):
         return p == b or p.startswith(b + os.sep)
     except Exception:
         return False
+
+
+_TEMP_IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".avif")
+_TEMP_IMAGE_MIME = {
+    ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+    ".webp": "image/webp", ".gif": "image/gif", ".bmp": "image/bmp",
+    ".avif": "image/avif",
+}
+
+
+def _comfy_temp_dir():
+    env = os.environ.get("DBTAGS_TEMP_DIR", "").strip()
+    if env:
+        return env
+    try:
+        import folder_paths
+        d = folder_paths.get_temp_directory()
+        if d:
+            return d
+    except Exception:
+        pass
+    return os.path.normpath(os.path.join(_PLUGIN_DIR, os.pardir, os.pardir, "temp"))
+
+
+def _latest_temp_image(root=None):
+    """Newest image file in ComfyUI's temp dir (the just-generated preview /
+    temp output), or None when the folder is missing or has no image."""
+    base = root or _comfy_temp_dir()
+    items = []
+    try:
+        with os.scandir(base) as it:
+            for e in it:
+                try:
+                    if not e.is_file():
+                        continue
+                    ext = os.path.splitext(e.name)[1].lower()
+                    if ext not in _TEMP_IMAGE_EXTS:
+                        continue
+                    st = e.stat()
+                    mtime_ns = getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9))
+                    items.append((mtime_ns, e.name, st.st_mtime, st.st_size))
+                except OSError:
+                    continue
+    except OSError:
+        return None
+    if not items:
+        return None
+    items.sort(key=lambda x: (x[0], x[1]), reverse=True)
+    mtime_ns, name, mtime, size = items[0]
+    return {"name": name, "path": os.path.join(base, name),
+            "mtime": mtime, "mtime_ns": mtime_ns, "size": size}
 
 
 def _safe_lora_rel(rel):
