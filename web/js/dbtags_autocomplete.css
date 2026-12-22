@@ -2983,6 +2983,302 @@ button.dbtags-ac-lora-apply {
 	transform: translateY(1px);
 }
 
+/* v0.6.1 LoRA presets window (header "预" button) */
+.dbtags-ac-loradock-preset {
+	font-size: 11px;
+	font-weight: 700;
+}
+.dbtags-ac-lorapreset {
+	position: fixed;
+	z-index: 10020;
+	width: 388px;
+	max-width: calc(100vw - 16px);
+	max-height: calc(100vh - 16px);
+	display: flex;
+	flex-direction: column;
+	overflow: hidden;
+	border: 1px solid var(--dbtags-ac-border);
+	border-radius: 10px;
+	background: rgba(var(--dbtags-ac-bg-rgb), var(--dbtags-ac-alpha, 0.98));
+	color: var(--dbtags-ac-text);
+	box-shadow: 0 12px 36px rgba(0, 0, 0, 0.45);
+	font-family: var(--dbtags-ac-family);
+	font-size: 12px;
+	backdrop-filter: blur(6px);
+}
+.dbtags-noblur .dbtags-ac-lorapreset {
+	backdrop-filter: none;
+}
+.dbtags-ac-lorapreset.is-dragging {
+	opacity: 0.94;
+}
+.dbtags-ac-lorapreset-head {
+	flex: none;
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	padding: 8px 10px;
+	border-bottom: 1px solid var(--dbtags-ac-border);
+	background: rgba(127, 127, 127, 0.08);
+	cursor: move;
+	user-select: none;
+	touch-action: none;
+}
+.dbtags-ac-lorapreset-title {
+	flex: none;
+	font-size: 12px;
+	font-weight: 700;
+}
+.dbtags-ac-lorapreset-count {
+	flex: 1;
+	min-width: 0;
+	text-align: right;
+	font-size: 10px;
+	color: var(--dbtags-ac-sub);
+}
+.dbtags-ac-lorapreset-close {
+	flex: none;
+	width: 20px;
+	height: 20px;
+	padding: 0;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	border: 1px solid var(--dbtags-ac-border);
+	border-radius: 4px;
+	background: var(--dbtags-ac-bg2);
+	color: var(--dbtags-ac-text);
+	font-family: inherit;
+	font-size: 12px;
+	line-height: 1;
+	cursor: pointer;
+}
+.dbtags-ac-lorapreset-close:hover {
+	background: rgba(127, 127, 127, 0.24);
+}
+.dbtags-ac-lorapreset-form {
+	flex: none;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	padding: 8px 10px;
+	border-bottom: 1px solid var(--dbtags-ac-border);
+}
+.dbtags-ac-lorapreset-namerow {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+}
+.dbtags-ac-lorapreset-name {
+	flex: 1;
+	min-width: 0;
+	padding: 4px 7px;
+	border: 1px solid var(--dbtags-ac-border);
+	border-radius: 5px;
+	background: var(--dbtags-ac-bg2);
+	color: var(--dbtags-ac-text);
+	font-family: inherit;
+	font-size: 12px;
+	outline: none;
+}
+.dbtags-ac-lorapreset-name:focus {
+	border-color: var(--dbtags-ac-highlight);
+}
+.dbtags-ac-lorapreset-save {
+	flex: none;
+	padding: 4px 9px;
+	border: 1px solid var(--dbtags-ac-highlight);
+	border-radius: 5px;
+	background: var(--dbtags-ac-selected, var(--dbtags-ac-bg2));
+	color: var(--dbtags-ac-highlight);
+	font-family: inherit;
+	font-size: 11px;
+	font-weight: 700;
+	line-height: 1.3;
+	white-space: nowrap;
+	cursor: pointer;
+}
+.dbtags-ac-lorapreset-save:hover {
+	background: var(--dbtags-ac-highlight);
+	color: var(--dbtags-ac-bg);
+}
+.dbtags-ac-lorapreset-prevrow {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+.dbtags-ac-lorapreset-thumb {
+	flex: none;
+	width: 48px;
+	height: 48px;
+	overflow: hidden;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	border: 1px solid var(--dbtags-ac-border);
+	border-radius: 5px;
+	background: var(--dbtags-ac-bg2);
+	color: var(--dbtags-ac-sub);
+	font-size: 10px;
+}
+.dbtags-ac-lorapreset-thumb img {
+	display: block;
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
+}
+.dbtags-ac-lorapreset-ph {
+	font-size: 14px;
+	font-weight: 700;
+	opacity: 0.7;
+}
+.dbtags-ac-lorapreset-pcol {
+	flex: 1;
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 5px;
+}
+.dbtags-ac-lorapreset-curline {
+	font-size: 10px;
+	color: var(--dbtags-ac-sub);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.dbtags-ac-lorapreset-curname {
+	color: var(--dbtags-ac-text);
+}
+.dbtags-ac-lorapreset-btns {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 4px;
+}
+.dbtags-ac-lorapreset-btn {
+	padding: 2px 6px;
+	border: 1px solid var(--dbtags-ac-border);
+	border-radius: 4px;
+	background: var(--dbtags-ac-bg2);
+	color: var(--dbtags-ac-text);
+	font-family: inherit;
+	font-size: 10px;
+	line-height: 1.3;
+	white-space: nowrap;
+	cursor: pointer;
+}
+.dbtags-ac-lorapreset-btn:hover {
+	background: rgba(127, 127, 127, 0.24);
+}
+.dbtags-ac-lorapreset-listhead {
+	flex: none;
+	padding: 7px 10px 4px;
+	font-size: 10px;
+	color: var(--dbtags-ac-sub);
+}
+.dbtags-ac-lorapreset-list {
+	flex: 1 1 auto;
+	min-height: 54px;
+	max-height: 330px;
+	overflow-y: auto;
+	display: flex;
+	flex-direction: column;
+	gap: 5px;
+	padding: 0 8px 8px;
+}
+.dbtags-ac-lorapreset-list::-webkit-scrollbar {
+	width: 8px;
+}
+.dbtags-ac-lorapreset-list::-webkit-scrollbar-track {
+	background: transparent;
+}
+.dbtags-ac-lorapreset-list::-webkit-scrollbar-thumb {
+	background: var(--dbtags-ac-border);
+	border-radius: 4px;
+}
+.dbtags-ac-lorapreset-empty {
+	padding: 12px 6px;
+	text-align: center;
+	font-size: 10px;
+	line-height: 1.5;
+	color: var(--dbtags-ac-sub);
+}
+.dbtags-ac-lorapreset-card {
+	display: flex;
+	align-items: center;
+	gap: 7px;
+	padding: 5px 6px;
+	border: 1px solid var(--dbtags-ac-border);
+	border-radius: 6px;
+	background: var(--dbtags-ac-bg2);
+}
+.dbtags-ac-lorapreset-card .dbtags-ac-lorapreset-thumb {
+	width: 42px;
+	height: 42px;
+	border-radius: 4px;
+}
+.dbtags-ac-lorapreset-info {
+	flex: 1;
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 1px;
+}
+.dbtags-ac-lorapreset-info .dbtags-ac-lorapreset-name {
+	flex: none;
+	min-width: 0;
+	padding: 0;
+	border: none;
+	border-radius: 0;
+	background: none;
+	font-size: 11px;
+	font-weight: 700;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.dbtags-ac-lorapreset-meta {
+	font-size: 9px;
+	line-height: 1.35;
+	color: var(--dbtags-ac-sub);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.dbtags-ac-lorapreset-acts {
+	flex: none;
+	display: flex;
+	align-items: center;
+	gap: 3px;
+}
+.dbtags-ac-lorapreset-act {
+	padding: 2px 5px;
+	border: 1px solid var(--dbtags-ac-border);
+	border-radius: 4px;
+	background: var(--dbtags-ac-bg);
+	color: var(--dbtags-ac-text);
+	font-family: inherit;
+	font-size: 10px;
+	line-height: 1.3;
+	white-space: nowrap;
+	cursor: pointer;
+}
+.dbtags-ac-lorapreset-act:hover {
+	background: rgba(127, 127, 127, 0.24);
+}
+.dbtags-ac-lorapreset-act.is-primary {
+	border-color: var(--dbtags-ac-highlight);
+	color: var(--dbtags-ac-highlight);
+	font-weight: 700;
+}
+.dbtags-ac-lorapreset-act.is-primary:hover {
+	background: var(--dbtags-ac-highlight);
+	color: var(--dbtags-ac-bg);
+}
+.dbtags-ac-lorapreset-act.is-danger:hover {
+	color: #d9534f;
+	border-color: #d9534f;
+}
+
 /* v0.6.0 hover big preview card (tiles + rows); pointer-events none so it
    never steals hover/click and sits beside the dock panel */
 .dbtags-ac-loradock-hovercard {

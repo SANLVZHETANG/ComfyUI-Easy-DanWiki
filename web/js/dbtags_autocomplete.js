@@ -17,7 +17,7 @@ store actually changes (rebuild -> users re-fetch ~25MB by design); bump
 ASSET_V for any CSS/theming change (only ~66KB). Pure-js fixes need neither
 (ComfyUI serves this file itself with ETag/Last-Modified). */
 const DATA_V = "v0.4.7e";
-const ASSET_V = "a75";
+const ASSET_V = "a76";
 /* v0.5: image-POOL cache generation, decoupled from DATA_V (index).
    Every /dbtags/image URL carries &v=<IMG_V>; bump when the packs
    change (re-cuts, install-fixes, cache pollution) - pack refreshes
@@ -334,6 +334,59 @@ function loraRollLockSave(list) {
 		if (k && !out.includes(k)) out.push(k);
 	}
 	try { Config.set("loraRollLocks", JSON.stringify(out)); } catch (e) { void 0; }
+}
+/* v0.6.1: LoRA combination presets (named slot sets + optional preview image) */
+function loraPresetList() {
+	let arr = [];
+	try {
+		const raw = JSON.parse(Config.get("loraPresets", "[]") || "[]");
+		if (Array.isArray(raw)) arr = raw;
+	} catch (e) { arr = []; }
+	const out = [];
+	const seen = new Set();
+	for (const p of arr) {
+		if (!p || typeof p !== "object") continue;
+		const name = String(p.name || "").trim().slice(0, 60);
+		if (!name || !Array.isArray(p.items)) continue;
+		const items = [];
+		for (const it of p.items.slice(0, 16)) {
+			if (!it || typeof it !== "object") continue;
+			const file = String(it.file || "").trim();
+			if (!file) continue;
+			const s = Number(it.strength);
+			items.push({
+				file,
+				strength: Math.round(Math.max(0, Math.min(2, Number.isFinite(s) ? s : 0.8)) * 100) / 100,
+			});
+		}
+		if (!items.length) continue;
+		let preview = null;
+		const pv = p.preview;
+		if (pv && typeof pv === "object") {
+			if (pv.kind === "lora" && pv.file) preview = { kind: "lora", file: String(pv.file) };
+			else if (pv.kind === "data" && typeof pv.data === "string" && pv.data.startsWith("data:image/")) {
+				preview = { kind: "data", data: pv.data };
+			}
+		}
+		let id = String(p.id || "");
+		if (!id || seen.has(id)) id = "p" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+		seen.add(id);
+		const now = Date.now();
+		out.push({
+			id, name, items, preview,
+			createdAt: Number(p.createdAt) || now,
+			updatedAt: Number(p.updatedAt) || Number(p.createdAt) || now,
+		});
+	}
+	return out;
+}
+function loraPresetSave(list) {
+	try {
+		Config.set("loraPresets", JSON.stringify(list || []));
+		return true;
+	} catch (e) {
+		return false;
+	}
 }
 
 /* HUD keeps its own translucency; unset ("" ) => follow the global 不透明度 */
@@ -4252,6 +4305,7 @@ const SETTING_DEFS = {
 	loraRollMin: 0.3,
 	loraRollMax: 1.2,
 	loraRollLocks: "[]",
+	loraPresets: "[]",
 	loraStrengthMemory: "{}",
 	loraPreview: "true",
 	loraTopN: 8,
@@ -8341,6 +8395,7 @@ class LoraDock {
 		this.open = false;
 		this.items = [];
 		this.hover = null;
+		this._lastImageLora = null;
 		this._hoverCard = null;
 		this._hoverImg = null;
 		this._hoverName = null;
@@ -8409,6 +8464,17 @@ class LoraDock {
 			this.toggleRollPanel(rollBtn);
 		};
 		this.rollBtn = rollBtn;
+		const presetBtn = $el("button.dbtags-ac-loradock-btn.dbtags-ac-loradock-preset", {
+			type: "button", textContent: "预",
+			title: "LoRA 预设：保存/套用当前组合，可设预览图",
+		});
+		presetBtn.setAttribute("aria-label", "LoRA 预设窗口");
+		presetBtn.setAttribute("aria-expanded", "false");
+		presetBtn.onclick = (e) => {
+			e.stopPropagation();
+			this.togglePresetWin(presetBtn);
+		};
+		this.presetBtn = presetBtn;
 		const collapseBtn = $el("button.dbtags-ac-loradock-btn", {
 			type: "button", textContent: "—", title: "收起到 LoRA 小标签（Esc）",
 		});
@@ -8417,7 +8483,7 @@ class LoraDock {
 			this.collapse(true);
 		};
 		this.head = $el("div.dbtags-ac-loradock-head", {}, [
-			title, this.targetEl, this.viewBtn, rescanBtn, rollBtn, collapseBtn,
+			title, this.targetEl, this.viewBtn, rescanBtn, rollBtn, presetBtn, collapseBtn,
 		]);
 		this.search = $el("input.dbtags-ac-loradock-search", {
 			type: "search",
@@ -8592,6 +8658,7 @@ class LoraDock {
 			this.setSize(this._w, this._h);
 			this.setPos(this._x, this._y);
 			this.setTabPos(this._tabX, this._tabY);
+			if (this._presetWin) this.positionPresetWin();
 		};
 		window.addEventListener("resize", this._onWinResize);
 
@@ -8601,6 +8668,12 @@ class LoraDock {
 				e.preventDefault();
 				e.stopPropagation();
 				this.toggle(true);
+				return;
+			}
+			if (e.key === "Escape" && this._presetWin) {
+				e.preventDefault();
+				e.stopPropagation();
+				this.closePresetWin();
 				return;
 			}
 			if (e.key === "Escape" && this._rollPanel) {
@@ -8789,6 +8862,7 @@ class LoraDock {
 	collapse(manual = true, silent = false) {
 		this.closeEpochMenu();
 		this.closeRollPanel();
+		this.closePresetWin();
 		this.hideHoverPreview();
 		this.open = false;
 		if (manual) {
@@ -8846,6 +8920,11 @@ class LoraDock {
 		}
 		if (!this.panel) return;
 		this.renderList();
+		if (this._presetWin) {
+			this.updatePresetDraftUI();
+			this.refreshPresetCurrentImage();
+			this.renderPresetList();
+		}
 		const cur = this.currentTargetLora();
 		if (cur) this.showPreview(cur, { card: false });
 		else if (!this.hover) this.showPreview(this.filtered()[0] || null, { card: false });
@@ -9183,6 +9262,507 @@ class LoraDock {
 		this.refreshSlotBadges();
 		this.refreshRollInfo();
 		showLoraToast(`已随机 ${done} 个 LoRA 权重（${range.min.toFixed(2)}–${range.max.toFixed(2)}）${lockedN ? ` · 跳过 ${lockedN} 个锁定` : ""}`);
+	}
+
+	/* ---- v0.6.1 LoRA presets window: save named active-slot set + preview image ---- */
+	setPresetBtnActive(on) {
+		if (!this.presetBtn) return;
+		this.presetBtn.classList.toggle("is-active", !!on);
+		this.presetBtn.setAttribute("aria-expanded", on ? "true" : "false");
+	}
+
+	presetCurrentLora() {
+		const ok = (it) => (it && it.preview && loraPreviewUrl(it)) ? it : null;
+		let hit = ok(this.hover) || ok(this._lastImageLora) || ok(this.currentTargetLora());
+		if (hit) return hit;
+		for (const it of this.activeItems()) {
+			hit = ok(it);
+			if (hit) return hit;
+		}
+		return null;
+	}
+
+	presetPreviewUrl(pv) {
+		if (!pv) return "";
+		if (pv.kind === "data") {
+			return (typeof pv.data === "string" && pv.data.startsWith("data:image/")) ? pv.data : "";
+		}
+		if (pv.kind === "lora" && pv.file) {
+			const f = normLoraPath(pv.file);
+			const it = this.items.find((x) => x && x.file === pv.file)
+				|| this.items.find((x) => x && loraSlotItemFiles(x).has(f));
+			return it ? loraPreviewUrl(it) : "";
+		}
+		return "";
+	}
+
+	refreshPresetCurrentImage() {
+		if (!this._presetCurNameEl) return;
+		const cur = this.presetCurrentLora();
+		const nm = cur ? (cur.name || cur.file || "未命名") : "无";
+		if (this._presetCurNameEl.textContent !== nm) this._presetCurNameEl.textContent = nm;
+		this._presetCurNameEl.title = cur ? (cur.file || cur.name || "") : "";
+	}
+
+	updatePresetDraftUI() {
+		if (!this._presetDraftThumb || !this._presetDraftImg || !this._presetDraftPh) return;
+		const url = this.presetPreviewUrl(this._presetDraftPreview);
+		if (url) {
+			this._presetDraftImg.onerror = () => {
+				if (!this._presetDraftImg || !this._presetDraftPh) return;
+				this._presetDraftImg.style.display = "none";
+				this._presetDraftPh.style.display = "";
+				this._presetDraftPh.textContent = "?";
+			};
+			this._presetDraftImg.src = url;
+			this._presetDraftImg.style.display = "";
+			this._presetDraftPh.style.display = "none";
+		} else {
+			this._presetDraftImg.onerror = null;
+			this._presetDraftImg.removeAttribute("src");
+			this._presetDraftImg.style.display = "none";
+			this._presetDraftPh.style.display = "";
+			this._presetDraftPh.textContent = "无";
+		}
+	}
+
+	setPresetPreviewFromCurrent() {
+		const cur = this.presetCurrentLora();
+		if (!cur) {
+			showLoraToast("当前没有可用的图片");
+			return;
+		}
+		this._presetDraftPreview = { kind: "lora", file: cur.file };
+		this.updatePresetDraftUI();
+		showLoraToast(`已设为预览图：${cur.name || cur.file}`);
+	}
+
+	readPresetImageFile(file) {
+		const fail = () => showLoraToast("图片读取失败");
+		if (!file || !/^image\//i.test(file.type || "")) {
+			showLoraToast("请选择图片文件");
+			return;
+		}
+		try {
+			const reader = new FileReader();
+			reader.onload = () => {
+				const img = new Image();
+				img.onload = () => {
+					try {
+						const iw = img.naturalWidth || img.width || 1;
+						const ih = img.naturalHeight || img.height || 1;
+						const scale = Math.min(1, 220 / Math.max(iw, ih));
+						const w = Math.max(1, Math.round(iw * scale));
+						const h = Math.max(1, Math.round(ih * scale));
+						const cv = document.createElement("canvas");
+						cv.width = w;
+						cv.height = h;
+						const ctx = cv.getContext("2d");
+						ctx.fillStyle = "#ffffff";
+						ctx.fillRect(0, 0, w, h);
+						ctx.drawImage(img, 0, 0, w, h);
+						const data = cv.toDataURL("image/jpeg", 0.82);
+						if (!this._presetWin || !this._presetDraftThumb) return;
+						this._presetDraftPreview = { kind: "data", data };
+						this.updatePresetDraftUI();
+						showLoraToast("已选择本地图片作为预览图");
+					} catch (e) { fail(); }
+				};
+				img.onerror = fail;
+				img.src = String(reader.result || "");
+			};
+			reader.onerror = fail;
+			reader.readAsDataURL(file);
+		} catch (e) { fail(); }
+	}
+
+	renderPresetList() {
+		if (!this._presetListEl) return;
+		const list = loraPresetList();
+		if (this._presetCountEl) this._presetCountEl.textContent = list.length ? `${list.length} 个` : "";
+		this._presetListEl.replaceChildren();
+		if (!list.length) {
+			this._presetListEl.append($el("div.dbtags-ac-lorapreset-empty", {
+				textContent: "还没有预设：输入名称后点「保存当前」；点「设为当前图片」可把当前图片设为预览图",
+			}));
+			return;
+		}
+		const sorted = list.slice().sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0));
+		for (const ps of sorted) {
+			const card = $el("div.dbtags-ac-lorapreset-card");
+			card.dataset.presetId = ps.id;
+			const url = this.presetPreviewUrl(ps.preview);
+			const thumb = $el("div.dbtags-ac-lorapreset-thumb");
+			const initial = (ps.name || "?").slice(0, 1).toUpperCase();
+			if (url) {
+				const img = $el("img", { alt: "" });
+				img.onerror = () => thumb.replaceChildren($el("span.dbtags-ac-lorapreset-ph", { textContent: initial }));
+				img.src = url;
+				thumb.append(img);
+			} else {
+				thumb.append($el("span.dbtags-ac-lorapreset-ph", { textContent: initial }));
+			}
+			const items = ps.items || [];
+			const strengths = items.slice(0, 5).map((x) => Number(x.strength).toFixed(2)).join(" / ")
+				+ (items.length > 5 ? " …" : "");
+			const names = items.slice(0, 4).map((x) => String(x.file || "").replace(/\\/g, "/").split("/").pop().replace(/\.[a-z0-9]+$/i, "")).join(" + ")
+				+ (items.length > 4 ? " …" : "");
+			const info = $el("div.dbtags-ac-lorapreset-info", {}, [
+				$el("div.dbtags-ac-lorapreset-name", { textContent: ps.name, title: ps.name }),
+				$el("div.dbtags-ac-lorapreset-meta", { textContent: `${items.length} 个 LoRA · ${strengths}` }),
+				$el("div.dbtags-ac-lorapreset-meta", { textContent: names, title: items.map((x) => x.file).join("\n") }),
+			]);
+			const bApply = $el("button.dbtags-ac-lorapreset-act.is-primary", {
+				type: "button", textContent: "套用",
+				title: "套用该预设到当前 LoRA 节点（只写槽位与模型强度，不写入提示词触发词）",
+			});
+			bApply.onclick = (e) => { e.stopPropagation(); this.applyPreset(ps); };
+			const bPrev = $el("button.dbtags-ac-lorapreset-act", {
+				type: "button", textContent: "设预览", title: "把当前图片设为该预设的预览图",
+			});
+			bPrev.onclick = (e) => { e.stopPropagation(); this.setPresetPreviewById(ps.id); };
+			const bDel = $el("button.dbtags-ac-lorapreset-act.is-danger", {
+				type: "button", textContent: "删", title: "删除该预设",
+			});
+			bDel.onclick = (e) => { e.stopPropagation(); this.deletePreset(ps.id); };
+			const acts = $el("div.dbtags-ac-lorapreset-acts", {}, [bApply, bPrev, bDel]);
+			card.append(thumb, info, acts);
+			this._presetListEl.append(card);
+		}
+	}
+
+	savePresetFromForm() {
+		if (!this._presetWin) return;
+		const nameInp = this._presetNameInput;
+		const name = String(nameInp?.value || "").trim().replace(/\s+/g, " ").slice(0, 60);
+		if (!name) {
+			showLoraToast("请输入预设名称");
+			try { nameInp?.focus(); } catch (e) { void 0; }
+			return;
+		}
+		const { node } = this.getTargetState();
+		if (!node) {
+			showLoraToast("未找到可用的 LoRA 节点");
+			return;
+		}
+		const entries = loraActiveEntries(node);
+		if (!entries.length) {
+			showLoraToast("当前节点没有已激活的 LoRA，无法保存预设");
+			return;
+		}
+		const items = entries.slice(0, 16).map((en) => ({
+			file: en.nameValue,
+			strength: Math.round(Math.max(0, Math.min(2, Number(en.strength) || 0)) * 100) / 100,
+		}));
+		const list = loraPresetList();
+		const idx = list.findIndex((p) => p.name === name);
+		if (idx >= 0) {
+			let ok = false;
+			try { ok = confirm(`已存在同名预设「${name}」，覆盖更新？`); } catch (e) { ok = false; }
+			if (!ok) return;
+		}
+		let preview = null;
+		const dp = this._presetDraftPreview;
+		if (dp && dp.kind === "lora" && dp.file) preview = { kind: "lora", file: String(dp.file) };
+		else if (dp && dp.kind === "data" && typeof dp.data === "string" && dp.data.startsWith("data:image/")) {
+			preview = { kind: "data", data: dp.data };
+		}
+		const now = Date.now();
+		if (idx >= 0) {
+			list[idx] = { ...list[idx], name, items, preview, updatedAt: now };
+		} else {
+			list.unshift({
+				id: "p" + now.toString(36) + Math.random().toString(36).slice(2, 7),
+				name, items, preview, createdAt: now, updatedAt: now,
+			});
+		}
+		if (!loraPresetSave(list)) {
+			showLoraToast("保存失败：本地存储空间不足");
+			return;
+		}
+		if (nameInp) nameInp.value = "";
+		showLoraToast(idx >= 0 ? `已更新预设「${name}」（${items.length} 个 LoRA）` : `已保存预设「${name}」（${items.length} 个 LoRA）`);
+		this.renderPresetList();
+	}
+
+	setPresetPreviewById(id) {
+		const list = loraPresetList();
+		const i = list.findIndex((p) => p.id === id);
+		if (i < 0) return;
+		let pv = null;
+		const cur = this.presetCurrentLora();
+		if (cur) pv = { kind: "lora", file: cur.file };
+		else if (this._presetDraftPreview) pv = { ...this._presetDraftPreview };
+		if (!pv) {
+			showLoraToast("当前没有可用的图片");
+			return;
+		}
+		list[i] = { ...list[i], preview: pv, updatedAt: Date.now() };
+		if (!loraPresetSave(list)) {
+			showLoraToast("保存失败：本地存储空间不足");
+			return;
+		}
+		this.renderPresetList();
+		showLoraToast(`已将当前图片设为预设「${list[i].name}」的预览图`);
+	}
+
+	deletePreset(id) {
+		const list = loraPresetList();
+		const i = list.findIndex((p) => p.id === id);
+		if (i < 0) return;
+		let ok = false;
+		try { ok = confirm(`删除预设「${list[i].name}」？`); } catch (e) { ok = false; }
+		if (!ok) return;
+		const name = list[i].name;
+		list.splice(i, 1);
+		if (!loraPresetSave(list)) {
+			showLoraToast("删除失败：本地存储不可用");
+			return;
+		}
+		this.renderPresetList();
+		showLoraToast(`已删除预设「${name}」`);
+	}
+
+	applyPreset(preset) {
+		if (!preset) return;
+		this.closeEpochMenu();
+		this.hideHoverPreview();
+		const { t, node } = this.getTargetState();
+		if (!node) {
+			showLoraToast(t.reason === "multiple" ? "画布有多个 LoRA 节点，请先选中目标节点" : "未找到可用的 LoRA 节点");
+			return;
+		}
+		const all = loraNodeAllSlots(node);
+		if (!all.length) {
+			showLoraToast("该节点不是可写入的 LoRA 节点");
+			return;
+		}
+		const isMulti = !!loraNodeSlotCountWidget(node);
+		const nativeSingle = !isMulti && all.length === 1;
+		if (!isMulti && !nativeSingle) {
+			showLoraToast("该 LoRA 节点缺少多槽控件（旧版/异常），请删除后重新添加");
+			return;
+		}
+		const optWidget = all[0].nameWidget;
+		const wanted = [];
+		let missing = 0;
+		for (const it of (preset.items || [])) {
+			const opt = findLoraOptionValue(optWidget, it.file);
+			if (!opt) { missing++; continue; }
+			const s = Number(it.strength);
+			wanted.push({
+				nameValue: opt,
+				key: normLoraPath(opt),
+				strength: Math.round(Math.max(0, Math.min(2, Number.isFinite(s) ? s : 0.8)) * 100) / 100,
+			});
+		}
+		if (!wanted.length) {
+			showLoraToast("预设中的 LoRA 当前都不可用");
+			return;
+		}
+		let entries = wanted;
+		let ignored = 0;
+		let noteSingle = false;
+		if (nativeSingle && entries.length > 1) {
+			ignored = entries.length - 1;
+			entries = entries.slice(0, 1);
+			noteSingle = true;
+		} else if (entries.length > all.length) {
+			ignored = entries.length - all.length;
+			entries = entries.slice(0, all.length);
+		}
+		try {
+			writeLoraSlots(node, entries);
+			for (const en of entries) {
+				touchLoraEntry(node, en.key);
+				const item = this.items.find((x) => loraSlotItemFiles(x).has(en.key));
+				if (item) loraStrengthRemember(item, en.strength);
+			}
+		} catch (e) {
+			showLoraToast("套用预设失败");
+			return;
+		}
+		this.activeSlot = 1;
+		this.syncTarget();
+		this.renderList();
+		const notes = [];
+		if (missing) notes.push(`跳过 ${missing} 个不可用 LoRA`);
+		if (noteSingle) notes.push(`原生单槽仅套用第一个（忽略 ${ignored} 个）`);
+		else if (ignored) notes.push(`仅套用前 ${entries.length} 个（忽略 ${ignored} 个）`);
+		showLoraToast(`已套用预设「${preset.name}」→ ${loraNodeLabel(node)}（${entries.length} 个 LoRA）${notes.length ? " · " + notes.join("，") : ""}`);
+	}
+
+	togglePresetWin(anchor) {
+		if (this._presetWin) {
+			this.closePresetWin();
+			return;
+		}
+		this.openPresetWin(anchor);
+	}
+
+	openPresetWin(anchor) {
+		if (!anchor || !document.body) return;
+		this.closeEpochMenu();
+		this.closeRollPanel();
+		this.hideHoverPreview();
+		this._presetDraftPreview = null;
+		const cur = this.presetCurrentLora();
+		if (cur) this._presetDraftPreview = { kind: "lora", file: cur.file };
+		const win = $el("div.dbtags-ac-lorapreset", { role: "dialog", "aria-label": "LoRA 预设" });
+		const head = $el("div.dbtags-ac-lorapreset-head");
+		const title = $el("span.dbtags-ac-lorapreset-title", { textContent: "LoRA 预设" });
+		this._presetCountEl = $el("span.dbtags-ac-lorapreset-count");
+		const close = $el("button.dbtags-ac-lorapreset-close", { type: "button", textContent: "×", title: "关闭预设窗口" });
+		close.onclick = (e) => { e.stopPropagation(); this.closePresetWin(); };
+		head.append(title, this._presetCountEl, close);
+
+		this._presetNameInput = $el("input.dbtags-ac-lorapreset-name", {
+			type: "text", placeholder: "预设名称（如：角色+画风）", title: "预设名称（最长 60 字）",
+		});
+		this._presetNameInput.setAttribute("maxlength", "60");
+		this._presetNameInput.onkeydown = (e) => {
+			if (e.key === "Enter") {
+				e.preventDefault();
+				e.stopPropagation();
+				this.savePresetFromForm();
+			}
+		};
+		const saveBtn = $el("button.dbtags-ac-lorapreset-save", {
+			type: "button", textContent: "保存当前",
+			title: "把当前节点已激活的 LoRA（顺序/权重）与预览图保存为预设",
+		});
+		saveBtn.onclick = (e) => { e.stopPropagation(); this.savePresetFromForm(); };
+
+		this._presetDraftImg = $el("img.dbtags-ac-lorapreset-draftimg", { alt: "" });
+		this._presetDraftPh = $el("span.dbtags-ac-lorapreset-ph", { textContent: "无" });
+		this._presetDraftThumb = $el("div.dbtags-ac-lorapreset-thumb.dbtags-ac-lorapreset-draft", {}, [
+			this._presetDraftImg, this._presetDraftPh,
+		]);
+		this._presetCurNameEl = $el("span.dbtags-ac-lorapreset-curname");
+		const curLine = $el("div.dbtags-ac-lorapreset-curline", {}, [
+			document.createTextNode("当前图片："), this._presetCurNameEl,
+		]);
+		const setCurBtn = $el("button.dbtags-ac-lorapreset-btn", {
+			type: "button", textContent: "设为当前图片",
+			title: "把当前悬停/选中的 LoRA 图片设为预设预览图",
+		});
+		setCurBtn.onclick = (e) => { e.stopPropagation(); this.setPresetPreviewFromCurrent(); };
+		const pickBtn = $el("button.dbtags-ac-lorapreset-btn", {
+			type: "button", textContent: "本地图片…", title: "从本机选择一张图片作为预设预览图（自动缩略）",
+		});
+		this._presetFileInput = $el("input", { type: "file", accept: "image/*" });
+		this._presetFileInput.style.display = "none";
+		pickBtn.onclick = (e) => { e.stopPropagation(); this._presetFileInput.click(); };
+		this._presetFileInput.onchange = () => {
+			const f = this._presetFileInput.files && this._presetFileInput.files[0];
+			this._presetFileInput.value = "";
+			if (f) this.readPresetImageFile(f);
+		};
+		const clearBtn = $el("button.dbtags-ac-lorapreset-btn", {
+			type: "button", textContent: "清除", title: "清除已选预览图（保存的预设不带预览图）",
+		});
+		clearBtn.onclick = (e) => { e.stopPropagation(); this._presetDraftPreview = null; this.updatePresetDraftUI(); };
+
+		const form = $el("div.dbtags-ac-lorapreset-form", {}, [
+			$el("div.dbtags-ac-lorapreset-namerow", {}, [this._presetNameInput, saveBtn]),
+			$el("div.dbtags-ac-lorapreset-prevrow", {}, [
+				this._presetDraftThumb,
+				$el("div.dbtags-ac-lorapreset-pcol", {}, [
+					curLine,
+					$el("div.dbtags-ac-lorapreset-btns", {}, [setCurBtn, pickBtn, clearBtn]),
+				]),
+			]),
+			this._presetFileInput,
+		]);
+		this._presetListHead = $el("div.dbtags-ac-lorapreset-listhead", { textContent: "已保存预设" });
+		this._presetListEl = $el("div.dbtags-ac-lorapreset-list");
+		win.append(head, form, this._presetListHead, this._presetListEl);
+		document.body.append(win);
+		this._presetWin = win;
+		this.setPresetBtnActive(true);
+		this._wirePresetDrag();
+		this.updatePresetDraftUI();
+		this.refreshPresetCurrentImage();
+		this.renderPresetList();
+		this.positionPresetWin();
+	}
+
+	_wirePresetDrag() {
+		const win = this._presetWin;
+		const head = win ? win.querySelector(".dbtags-ac-lorapreset-head") : null;
+		if (!win || !head) return;
+		head.addEventListener("pointerdown", (e) => {
+			if (e.button != null && e.button !== 0) return;
+			if (e.target?.closest?.("button, input, select, a, textarea")) return;
+			e.preventDefault();
+			e.stopPropagation();
+			const sx = e.clientX, sy = e.clientY;
+			const r = win.getBoundingClientRect();
+			const ox = r.left, oy = r.top;
+			let moved = false;
+			const prevSel = document.body.style.userSelect;
+			document.body.style.userSelect = "none";
+			win.classList.add("is-dragging");
+			const onMove = (ev) => {
+				const dx = ev.clientX - sx, dy = ev.clientY - sy;
+				if (Math.abs(dx) + Math.abs(dy) > 3) moved = true;
+				if (!moved) return;
+				this.placePresetWin(ox + dx, oy + dy);
+			};
+			const onUp = () => {
+				window.removeEventListener("pointermove", onMove, true);
+				window.removeEventListener("pointerup", onUp, true);
+				window.removeEventListener("pointercancel", onUp, true);
+				document.body.style.userSelect = prevSel;
+				win.classList.remove("is-dragging");
+			};
+			window.addEventListener("pointermove", onMove, true);
+			window.addEventListener("pointerup", onUp, true);
+			window.addEventListener("pointercancel", onUp, true);
+		});
+	}
+
+	placePresetWin(x, y) {
+		const win = this._presetWin;
+		if (!win) return;
+		const w = win.offsetWidth || 388;
+		const maxX = Math.max(4, window.innerWidth - w - 4);
+		const maxY = Math.max(4, window.innerHeight - 40);
+		win.style.left = Math.round(Math.max(4, Math.min(maxX, x))) + "px";
+		win.style.top = Math.round(Math.max(4, Math.min(maxY, y))) + "px";
+	}
+
+	positionPresetWin() {
+		const win = this._presetWin;
+		if (!win) return;
+		const w = win.offsetWidth || 388;
+		const dr = this.panel ? this.panel.getBoundingClientRect() : null;
+		let left;
+		if (dr) {
+			left = dr.left - w - 10;
+			if (left < 6) left = dr.right + 10;
+		} else left = (window.innerWidth - w) / 2;
+		if (left + w > window.innerWidth - 6) left = Math.max(6, window.innerWidth - w - 6);
+		const top = dr ? dr.top : 80;
+		this.placePresetWin(left, top);
+	}
+
+	closePresetWin() {
+		if (this._presetWin) {
+			try { this._presetWin.remove(); } catch (e) { void 0; }
+			this._presetWin = null;
+		}
+		this._presetCountEl = null;
+		this._presetNameInput = null;
+		this._presetDraftImg = null;
+		this._presetDraftPh = null;
+		this._presetDraftThumb = null;
+		this._presetCurNameEl = null;
+		this._presetFileInput = null;
+		this._presetListEl = null;
+		this._presetListHead = null;
+		this._presetDraftPreview = null;
+		this.setPresetBtnActive(false);
 	}
 
 	activeItems(node = null, slots = null) {
@@ -9813,6 +10393,8 @@ class LoraDock {
 
 	showPreview(lora, opts = {}) {
 		this.hover = lora || null;
+		if (lora && lora.preview && loraPreviewUrl(lora)) this._lastImageLora = lora;
+		if (this._presetWin) this.refreshPresetCurrentImage();
 		if (opts.card === false) return;
 		this.showHoverPreview(lora, opts.anchor || null);
 	}
@@ -9965,6 +10547,7 @@ class LoraDock {
 	destroy() {
 		this.closeEpochMenu();
 		this.closeRollPanel();
+		this.closePresetWin();
 		this.hideHoverPreview();
 		clearInterval(this._timer);
 		clearTimeout(this._hintTimer);
