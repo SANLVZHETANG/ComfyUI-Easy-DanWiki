@@ -10411,10 +10411,18 @@ class LoraDock {
 				this.renderList();
 				return;
 			}
-			// loaded -> click immediately closes it (auto-compacts remaining slots)
+			// loaded -> click closes it (auto-compacts remaining slots).
+			// The node slots and prompt trigger are really removed; ONLY the
+			// visible 已启用 tab keeps the card until the next view refresh
+			// (switch tab / rescan / search / view change), so the grid does
+			// not jump under the pointer. Badges/counts still update in place.
 			this.deactivateSlot(node, rawSlot, it);
+			if (this.filter === "active") {
+				const st = this.getTargetState();
+				this._activeFilterSig = this.activeFilterSig(st.node, st.slots);
+			}
 			this.syncTarget();
-			this.renderList();
+			if (this.filter !== "active") this.renderList();
 			return;
 		}
 		// not loaded -> append/auto-grow (or LRU replace when 16 full)
