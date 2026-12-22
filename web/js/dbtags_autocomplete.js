@@ -1298,9 +1298,11 @@ class CaretHelper {
 	getAfterCursor() {
 		return this.el.value.substring(this.el.selectionEnd);
 	}
-	insertAtCursor(value, offset) {
+	insertAtCursor(value, offset, endOffset = 0) {
 		const startPos = this.el.selectionStart;
-		this.el.selectionStart = this.el.selectionStart + offset;
+		const endPos = this.el.selectionEnd + endOffset;
+		this.el.selectionStart = startPos + offset;
+		this.el.selectionEnd = endPos;
 		let pasted = true;
 		try {
 			if (!document.execCommand("insertText", false, value)) pasted = false;
@@ -3699,12 +3701,23 @@ class DBTagsAutoComplete {
 		if (this.selected.lora) { this.#insertLora(this.selected); return; }
 		const tag = this.selected.tag;
 		const token = this.#token();
-		const after = this.helper.getAfterCursor();
-		const sep = !after.trim().startsWith(SEPARATOR.trim()) ? SEPARATOR : "";
+		const caret = this.el.selectionStart;
+		const val = this.el.value;
+		/* Editing inside an existing word (delete "medium" from "medium breasts",
+		   type "huge" before "breasts") must replace the whole current token on
+		   BOTH sides of the caret. Consuming only the prefix before the caret
+		   used to leave "breast" behind and insert a stray separator before it. */
+		let suffixLen = 0;
+		if (token) {
+			const m = val.slice(caret).match(/^[^,;"|{}()\n。！？，、；：]+/);
+			if (m) suffixLen = m[0].length;
+		}
+		const afterRest = val.slice(caret + suffixLen);
+		const sep = !afterRest.trim().startsWith(SEPARATOR.trim()) ? SEPARATOR : "";
 		const t0 = performance.now();
-		this.helper.insertAtCursor(insertable(tag.name) + sep, -(token?.raw.length ?? 0));
+		this.helper.insertAtCursor(insertable(tag.name) + sep, -(token?.raw.length ?? 0), suffixLen);
 		this.#sync();
-		dlog("D", "insert", tag.name, "token was", token?.raw, "耗时", Math.round(performance.now() - t0) + "ms");
+		dlog("D", "insert", tag.name, "token was", token?.raw, "suffix", suffixLen, "耗时", Math.round(performance.now() - t0) + "ms");
 		hudTyped(tag);
 		this.#hide();
 		setTimeout(() => this.#update(), 120);
