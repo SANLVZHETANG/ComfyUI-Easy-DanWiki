@@ -2808,6 +2808,12 @@ button.dbtags-ac-lora-apply {
 	padding: 0 1px 7px;
 	font-size: 12px;
 	font-weight: 700;
+	cursor: move;
+	user-select: none;
+	touch-action: none;
+}
+.dbtags-ac-loradock-rollpanel.is-dragging {
+	opacity: 0.94;
 }
 .dbtags-ac-loradock-rollclose {
 	flex: none;

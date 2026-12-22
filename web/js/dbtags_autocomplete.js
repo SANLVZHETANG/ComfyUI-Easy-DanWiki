@@ -17,7 +17,7 @@ store actually changes (rebuild -> users re-fetch ~25MB by design); bump
 ASSET_V for any CSS/theming change (only ~66KB). Pure-js fixes need neither
 (ComfyUI serves this file itself with ETag/Last-Modified). */
 const DATA_V = "v0.4.7e";
-const ASSET_V = "a78";
+const ASSET_V = "a79";
 /* v0.5: image-POOL cache generation, decoupled from DATA_V (index).
    Every /dbtags/image URL carries &v=<IMG_V>; bump when the packs
    change (re-cuts, install-fixes, cache pollution) - pack refreshes
@@ -9273,6 +9273,11 @@ class LoraDock {
 			};
 			this._rollLocksEl.append(rowEl);
 		}
+		if (this._rollPanel) {
+			const l = parseFloat(this._rollPanel.style.left);
+			const t = parseFloat(this._rollPanel.style.top);
+			if (Number.isFinite(l) && Number.isFinite(t)) this.placeRollPanel(this._rollPanel, l, t);
+		}
 	}
 
 	toggleRollLock(key) {
@@ -9371,6 +9376,7 @@ class LoraDock {
 		panel.style.top = Math.round(top) + "px";
 		this._rollPanel = panel;
 		this._rollAnchor = anchor;
+		this._wireRollDrag(panel);
 		this.setRollBtnActive(true);
 		this._rollOnDown = (ev) => {
 			if (panel.contains(ev.target)) return;
@@ -9380,6 +9386,50 @@ class LoraDock {
 		this._rollOnResize = () => this.closeRollPanel();
 		document.addEventListener("pointerdown", this._rollOnDown, true);
 		window.addEventListener("resize", this._rollOnResize);
+	}
+
+	_wireRollDrag(panel) {
+		const head = panel ? panel.querySelector(".dbtags-ac-loradock-rollhead") : null;
+		if (!head) return;
+		head.addEventListener("pointerdown", (e) => {
+			if (e.button != null && e.button !== 0) return;
+			if (e.target?.closest?.("button, input, select, a, textarea")) return;
+			e.preventDefault();
+			e.stopPropagation();
+			const r = panel.getBoundingClientRect();
+			const ox = r.left, oy = r.top;
+			const sx = e.clientX, sy = e.clientY;
+			let moved = false;
+			const prevSel = document.body.style.userSelect;
+			document.body.style.userSelect = "none";
+			panel.classList.add("is-dragging");
+			const onMove = (ev) => {
+				const dx = ev.clientX - sx, dy = ev.clientY - sy;
+				if (Math.abs(dx) + Math.abs(dy) > 3) moved = true;
+				if (!moved) return;
+				this.placeRollPanel(panel, ox + dx, oy + dy);
+			};
+			const onUp = () => {
+				window.removeEventListener("pointermove", onMove, true);
+				window.removeEventListener("pointerup", onUp, true);
+				window.removeEventListener("pointercancel", onUp, true);
+				document.body.style.userSelect = prevSel;
+				panel.classList.remove("is-dragging");
+			};
+			window.addEventListener("pointermove", onMove, true);
+			window.addEventListener("pointerup", onUp, true);
+			window.addEventListener("pointercancel", onUp, true);
+		});
+	}
+
+	placeRollPanel(panel, x, y) {
+		if (!panel) return;
+		const w = panel.offsetWidth || 242;
+		const h = panel.offsetHeight || 200;
+		const maxX = Math.max(4, window.innerWidth - w - 4);
+		const maxY = Math.max(4, window.innerHeight - h - 4);
+		panel.style.left = Math.round(Math.max(4, Math.min(maxX, x))) + "px";
+		panel.style.top = Math.round(Math.max(4, Math.min(maxY, y))) + "px";
 	}
 
 	closeRollPanel() {
