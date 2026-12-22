@@ -9607,7 +9607,7 @@ class LoraDock {
 			]);
 			const bApply = $el("button.dbtags-ac-lorapreset-act.is-primary", {
 				type: "button", textContent: "套用",
-				title: "套用该预设到当前 LoRA 节点（只写槽位与模型强度，不写入提示词触发词）",
+				title: "套用该预设到当前 LoRA 节点（槽位与模型强度；触发词写入绑定提示词框，并移除被替换的旧触发词）",
 			});
 			bApply.onclick = (e) => { e.stopPropagation(); this.applyPreset(ps); };
 			const bPrev = $el("button.dbtags-ac-lorapreset-act", {
@@ -9676,6 +9676,61 @@ class LoraDock {
 		if (nameInp) nameInp.value = "";
 		showLoraToast(idx >= 0 ? `已更新预设「${name}」（${items.length} 个 LoRA）` : `已保存预设「${name}」（${items.length} 个 LoRA）`);
 		this.renderPresetList();
+	}
+
+	syncPresetPromptTriggers(oldItems, newEntries) {
+		const trigOf = (item) => String((item && (item.trigger || item.name)) || "").trim();
+		const newItems = [];
+		for (const en of (newEntries || [])) {
+			const item = this.items.find((x) => loraSlotItemFiles(x).has(en.key));
+			if (item) newItems.push(item);
+		}
+		const newList = [];
+		const seen = new Set();
+		for (const it of newItems) {
+			const t = trigOf(it);
+			const k = t.toLowerCase();
+			if (!t || seen.has(k)) continue;
+			seen.add(k);
+			newList.push(t);
+		}
+		let removed = 0;
+		const newSet = new Set(newList.map((t) => t.toLowerCase()));
+		const oldSeen = new Set();
+		for (const it of (oldItems || [])) {
+			const t = trigOf(it);
+			const k = t.toLowerCase();
+			if (!t || newSet.has(k) || oldSeen.has(k)) continue;
+			oldSeen.add(k);
+			try { if (removeTriggerFromPrompt(t).removed) removed++; } catch (e) { void 0; }
+		}
+		if (!newList.length) return { mode: "none", inserted: 0, exists: 0, removed, copied: 0 };
+		const posStart = Config.get("loraPromptPos", "end") === "start";
+		const seq = posStart ? newList.slice().reverse() : newList;
+		const b = resolveBoundPrompt();
+		if (b) {
+			let inserted = 0, exists = 0;
+			for (const t of seq) {
+				const r = insertTriggerIntoBound(t);
+				if (r === "bound") inserted++;
+				else if (r === "exists") exists++;
+			}
+			if (inserted || exists) return { mode: "bound", inserted, exists, removed, copied: 0 };
+		}
+		const ac = (_lastPromptAC && _lastPromptAC.el && _lastPromptAC.el.isConnected) ? _lastPromptAC
+			: (_activeAC && _activeAC.el && _activeAC.el.isConnected ? _activeAC : null);
+		if (ac) {
+			let inserted = 0;
+			for (const t of seq) {
+				try {
+					const r = insertTextOrCopy(t);
+					if (r === "inserted" || r === "bound") inserted++;
+				} catch (e) { continue; }
+			}
+			if (inserted) return { mode: "inserted", inserted, exists: 0, removed, copied: 0 };
+		}
+		try { copyText(newList.join(", ")); } catch (e) { /* ignore */ }
+		return { mode: "copied", inserted: 0, exists: 0, removed, copied: newList.length };
 	}
 
 	async setPresetPreviewById(id) {
@@ -9782,6 +9837,12 @@ class LoraDock {
 			ignored = entries.length - all.length;
 			entries = entries.slice(0, all.length);
 		}
+		const oldItems = [];
+		for (const en of loraActiveEntries(node)) {
+			const oldItem = this.items.find((x) => loraSlotItemFiles(x).has(en.key));
+			if (oldItem) oldItems.push(oldItem);
+		}
+		let trigSync = null;
 		try {
 			writeLoraSlots(node, entries);
 			for (const en of entries) {
@@ -9789,6 +9850,7 @@ class LoraDock {
 				const item = this.items.find((x) => loraSlotItemFiles(x).has(en.key));
 				if (item) loraStrengthRemember(item, en.strength);
 			}
+			trigSync = this.syncPresetPromptTriggers(oldItems, entries);
 		} catch (e) {
 			showLoraToast("套用预设失败");
 			return;
@@ -9800,7 +9862,22 @@ class LoraDock {
 		if (missing) notes.push(`跳过 ${missing} 个不可用 LoRA`);
 		if (noteSingle) notes.push(`原生单槽仅套用第一个（忽略 ${ignored} 个）`);
 		else if (ignored) notes.push(`仅套用前 ${entries.length} 个（忽略 ${ignored} 个）`);
-		showLoraToast(`已套用预设「${preset.name}」→ ${loraNodeLabel(node)}（${entries.length} 个 LoRA）${notes.length ? " · " + notes.join("，") : ""}`);
+		let trigMsg = "";
+		if (trigSync) {
+			if (trigSync.mode === "bound" || trigSync.mode === "inserted") {
+				if (trigSync.inserted) {
+					trigMsg = trigSync.mode === "bound"
+						? ` · 已写入触发词${trigSync.inserted > 1 ? ` ${trigSync.inserted} 个` : ""}`
+						: " · 已插入触发词";
+				} else if (trigSync.exists) {
+					trigMsg = trigSync.mode === "bound" ? " · 触发词已在绑定框" : " · 触发词已存在";
+				}
+			} else if (trigSync.mode === "copied") {
+				trigMsg = " · 已复制触发词";
+			}
+			if (trigSync.removed) trigMsg += ` · 已移除旧触发词 ${trigSync.removed} 个`;
+		}
+		showLoraToast(`已套用预设「${preset.name}」→ ${loraNodeLabel(node)}（${entries.length} 个 LoRA）${notes.length ? " · " + notes.join("，") : ""}${trigMsg}`);
 	}
 
 	togglePresetWin(anchor) {
