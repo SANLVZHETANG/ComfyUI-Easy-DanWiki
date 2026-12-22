@@ -1891,23 +1891,94 @@ function loraSelectedNodes() {
 	return [];
 }
 
-/* v0.6.1: session-only pinned LoRA target (survives selection changes; cleared
-   automatically when the node is removed from the graph). */
+/* v0.6.1: pinned LoRA target. Persisted as {id,type,title} in Config so it
+   survives page reload; re-resolved against the graph once nodes are loaded.
+   Cleared when the node is removed from the graph or the descriptor no longer
+   matches any node after loading. */
 let _loraTargetLock = null;
+let _loraTargetLockDesc = null;
+let _loraTargetLockLoaded = false;
+let _loraTargetLockMissingSince = 0;
 let _loraLinkPathA = null;
 let _loraLinkPathB = null;
 
+function loraLockDescRead() {
+	if (!_loraTargetLockLoaded) {
+		_loraTargetLockLoaded = true;
+		try {
+			const raw = Config.get("loraTargetLock", "");
+			const d = raw ? JSON.parse(raw) : null;
+			if (d && typeof d === "object" && d.id != null) {
+				_loraTargetLockDesc = {
+					id: d.id, type: String(d.type || ""), title: String(d.title || ""),
+				};
+			} else _loraTargetLockDesc = null;
+		} catch (e) { _loraTargetLockDesc = null; }
+	}
+	return _loraTargetLockDesc;
+}
+
+function loraLockPersist(node) {
+	if (!node) return;
+	const desc = {
+		id: node.id,
+		type: String(node.type || node.comfyClass || ""),
+		title: String(node.title || ""),
+	};
+	_loraTargetLockDesc = desc;
+	_loraTargetLockLoaded = true;
+	_loraTargetLockMissingSince = 0;
+	try { Config.set("loraTargetLock", JSON.stringify(desc)); } catch (e) { void 0; }
+}
+
+function loraLockForget() {
+	_loraTargetLock = null;
+	_loraTargetLockDesc = null;
+	_loraTargetLockLoaded = true;
+	_loraTargetLockMissingSince = 0;
+	try { Config.set("loraTargetLock", ""); } catch (e) { void 0; }
+}
+
+function loraLockDescMatches(node, desc) {
+	if (!node || !desc) return false;
+	try {
+		if (String(node.id) !== String(desc.id)) return false;
+		if (!loraNodeSlots(node).length) return false;
+		const ntype = String(node.type || node.comfyClass || "");
+		if (desc.type && ntype && ntype !== desc.type) return false;
+		const ntitle = String(node.title || "");
+		if (desc.title && ntitle && ntitle !== desc.title) return false;
+		return true;
+	} catch (e) { return false; }
+}
+
 function loraLockedNode() {
-	const n = _loraTargetLock;
-	if (!n) return null;
 	try {
 		const g = app?.graph;
 		const nodes = (g && (g._nodes || g.nodes)) || [];
-		if (nodes.includes(n) && loraNodeSlots(n).length > 0) return n;
+		if (_loraTargetLock) {
+			if (nodes.includes(_loraTargetLock) && loraNodeSlots(_loraTargetLock).length > 0) return _loraTargetLock;
+			loraDetachTargetIndicator(_loraTargetLock);
+			loraLockForget();
+			try { showLoraToast("锁定的 LoRA 节点已不在画布上，已解除锁定"); } catch (e) { void 0; }
+			return null;
+		}
+		const desc = loraLockDescRead();
+		if (!desc) return null;
+		const hit = nodes.find((n) => loraLockDescMatches(n, desc));
+		if (hit) {
+			_loraTargetLock = hit;
+			_loraTargetLockMissingSince = 0;
+			return hit;
+		}
+		if (nodes.length) {
+			if (!_loraTargetLockMissingSince) _loraTargetLockMissingSince = Date.now();
+			else if (Date.now() - _loraTargetLockMissingSince > 12000) {
+				loraLockForget();
+				try { showLoraToast("上次锁定的 LoRA 节点已不在当前工作流，已解除锁定"); } catch (e) { void 0; }
+			}
+		}
 	} catch (e) { /* ignore */ }
-	loraDetachTargetIndicator(n);
-	_loraTargetLock = null;
-	try { showLoraToast("锁定的 LoRA 节点已不在画布上，已解除锁定"); } catch (e) { void 0; }
 	return null;
 }
 
@@ -10821,13 +10892,14 @@ class LoraDock {
 	toggleTargetLock() {
 		const t = resolveLoraTargetNode();
 		if (t.locked && t.node) {
-			_loraTargetLock = null;
+			loraLockForget();
 			showLoraToast(`已解除锁定 ${loraNodeLabel(t.node)}`);
 			this.syncTarget();
 			return;
 		}
 		if (t.node && (t.selected || t.unique)) {
 			_loraTargetLock = t.node;
+			loraLockPersist(t.node);
 			this._autoOpened = false;
 			showLoraToast(`已锁定目标 ${loraNodeLabel(t.node)}`);
 			this.syncTarget();
@@ -10912,6 +10984,8 @@ class LoraDock {
 			loraDetachTargetIndicator(this._indicatorNode);
 			this._indicatorNode = null;
 		}
+		// Keep the persisted target pointer so the lock returns after reload;
+		// only drop the live node reference.
 		_loraTargetLock = null;
 		clearInterval(this._timer);
 		clearTimeout(this._hintTimer);
