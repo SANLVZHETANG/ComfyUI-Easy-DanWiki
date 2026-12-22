@@ -8374,7 +8374,7 @@ class LoraDock {
 			void this.loadAndRender(true);
 		};
 		const rollBtn = $el("button.dbtags-ac-loradock-btn.dbtags-ac-loradock-roll", {
-			type: "button", textContent: "🎲",
+			type: "button", textContent: "⚄",
 			title: "随机抽卡：随机设置当前目标节点所有已激活 LoRA 的权重",
 		});
 		rollBtn.setAttribute("aria-label", "随机抽卡：LoRA 权重");
@@ -8959,7 +8959,7 @@ class LoraDock {
 		});
 		close.onclick = (e) => { e.stopPropagation(); this.closeRollPanel(); };
 		const head = $el("div.dbtags-ac-loradock-rollhead", {}, [
-			$el("span.dbtags-ac-loradock-rolltitle", { textContent: "🎲 LoRA 权重抽卡" }),
+			$el("span.dbtags-ac-loradock-rolltitle", { textContent: "LoRA 权重抽卡" }),
 			close,
 		]);
 		this.rollMin = $el("input", {
@@ -8995,7 +8995,7 @@ class LoraDock {
 		]);
 		this._rollInfoEl = $el("div.dbtags-ac-loradock-rollhint");
 		const go = $el("button.dbtags-ac-loradock-rollgo", {
-			type: "button", textContent: "🎲 随机抽卡",
+			type: "button", textContent: "随机抽卡",
 			title: "按最低–最高范围，为当前目标节点所有已激活 LoRA 随机设置权重（仅模型强度）",
 		});
 		go.onclick = (e) => { e.stopPropagation(); this.rollWeights(); };
@@ -9090,7 +9090,7 @@ class LoraDock {
 		Config.set("loraStrength", String(activeVal));
 		this.refreshSlotBadges();
 		this.refreshRollInfo();
-		showLoraToast(`🎲 已随机 ${done} 个 LoRA 权重（${range.min.toFixed(2)}–${range.max.toFixed(2)}）`);
+		showLoraToast(`已随机 ${done} 个 LoRA 权重（${range.min.toFixed(2)}–${range.max.toFixed(2)}）`);
 	}
 
 	activeItems(node = null, slots = null) {
