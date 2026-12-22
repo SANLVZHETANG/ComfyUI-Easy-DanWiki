@@ -2983,10 +2983,16 @@ button.dbtags-ac-lora-apply {
 	transform: translateY(1px);
 }
 
-/* v0.6.1 LoRA presets window (header "预" button) */
+/* v0.6.1 LoRA presets window (header bookmark button) */
 .dbtags-ac-loradock-preset {
-	font-size: 11px;
-	font-weight: 700;
+	padding: 0;
+	line-height: 1;
+}
+.dbtags-ac-loradock-preset svg {
+	display: block;
+	width: 13px;
+	height: 13px;
+	pointer-events: none;
 }
 .dbtags-ac-lorapreset {
 	position: fixed;

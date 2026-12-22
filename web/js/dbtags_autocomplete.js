@@ -17,7 +17,7 @@ store actually changes (rebuild -> users re-fetch ~25MB by design); bump
 ASSET_V for any CSS/theming change (only ~66KB). Pure-js fixes need neither
 (ComfyUI serves this file itself with ETag/Last-Modified). */
 const DATA_V = "v0.4.7e";
-const ASSET_V = "a76";
+const ASSET_V = "a77";
 /* v0.5: image-POOL cache generation, decoupled from DATA_V (index).
    Every /dbtags/image URL carries &v=<IMG_V>; bump when the packs
    change (re-cuts, install-fixes, cache pollution) - pack refreshes
@@ -8465,9 +8465,10 @@ class LoraDock {
 		};
 		this.rollBtn = rollBtn;
 		const presetBtn = $el("button.dbtags-ac-loradock-btn.dbtags-ac-loradock-preset", {
-			type: "button", textContent: "预",
+			type: "button",
 			title: "LoRA 预设：保存/套用当前组合，可设预览图",
 		});
+		presetBtn.innerHTML = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6.2 3.5h11.6a.7.7 0 0 1 .7.7v16.3l-6.5-4.1-6.5 4.1V4.2a.7.7 0 0 1 .7-.7z"/></svg>';
 		presetBtn.setAttribute("aria-label", "LoRA 预设窗口");
 		presetBtn.setAttribute("aria-expanded", "false");
 		presetBtn.onclick = (e) => {
