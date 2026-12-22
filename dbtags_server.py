@@ -1742,6 +1742,16 @@ def _trigger_score(tok, dir_name, stem, folder):
         s += 10
     if n and ns and (n in ns or ns in n):
         s += 5
+    # v0.6.1: digit-prefixed triggers matching the LoRA name
+    # (e.g. 1xfjld for xfjld-000017.safetensors; danbooru-style 1<name> tags)
+    if n and ns:
+        core = re.sub(r"^[0-9]+", "", n)
+        if core != n and len(core) >= 2:
+            base = re.sub(r"[-_]?[0-9]+$", "", ns)
+            if core in ns or ns in core:
+                s += 5
+            if core == base:
+                s += 5
     if n.startswith("i") and ns and n[1:] in ns:
         s += 5
     if n and nf and (n in nf or nf in n):
