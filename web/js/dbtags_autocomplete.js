@@ -1894,6 +1894,8 @@ function loraSelectedNodes() {
 /* v0.6.1: session-only pinned LoRA target (survives selection changes; cleared
    automatically when the node is removed from the graph). */
 let _loraTargetLock = null;
+let _loraLinkPathA = null;
+let _loraLinkPathB = null;
 
 function loraLockedNode() {
 	const n = _loraTargetLock;
@@ -1903,9 +1905,94 @@ function loraLockedNode() {
 		const nodes = (g && (g._nodes || g.nodes)) || [];
 		if (nodes.includes(n) && loraNodeSlots(n).length > 0) return n;
 	} catch (e) { /* ignore */ }
+	loraDetachTargetIndicator(n);
 	_loraTargetLock = null;
 	try { showLoraToast("锁定的 LoRA 节点已不在画布上，已解除锁定"); } catch (e) { void 0; }
 	return null;
+}
+
+/* v0.6.1: chain-link bind marker drawn inside the locked node's title bar */
+function loraLockIconColor() {
+	try {
+		const root = (_loraDock && _loraDock.panel) || document.documentElement;
+		const c = getComputedStyle(root).getPropertyValue("--dbtags-ac-highlight").trim();
+		if (c) return c;
+	} catch (e) { void 0; }
+	return "#4da3ff";
+}
+
+function loraDrawTargetIndicator(ctx, node) {
+	if (!ctx || !node || typeof Path2D === "undefined") return;
+	if (!_loraLinkPathA) {
+		_loraLinkPathA = new Path2D("M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71");
+		_loraLinkPathB = new Path2D("M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71");
+	}
+	const th = (typeof LiteGraph !== "undefined" && LiteGraph.NODE_TITLE_HEIGHT) || 30;
+	const w = (typeof node.width === "number" ? node.width
+		: (node.size && Number.isFinite(node.size[0]) ? node.size[0] : 0)) || 0;
+	if (!w) return;
+	const size = 14;
+	const x = Math.max(5, w - 8 - size);
+	const y = -th + (th - size) / 2;
+	ctx.save();
+	const cw = size + 8;
+	const ch = size + 4;
+	const cx = x - 4;
+	const cy = y - 2;
+	ctx.beginPath();
+	if (typeof ctx.roundRect === "function") ctx.roundRect(cx, cy, cw, ch, 5);
+	else ctx.rect(cx, cy, cw, ch);
+	ctx.fillStyle = "rgba(0, 0, 0, 0.30)";
+	ctx.fill();
+	ctx.lineWidth = 1;
+	ctx.strokeStyle = "rgba(255, 255, 255, 0.18)";
+	ctx.stroke();
+	ctx.strokeStyle = loraLockIconColor();
+	ctx.lineWidth = 2.1;
+	ctx.lineCap = "round";
+	ctx.lineJoin = "round";
+	ctx.translate(x, y);
+	ctx.scale(size / 24, size / 24);
+	ctx.stroke(_loraLinkPathA);
+	ctx.stroke(_loraLinkPathB);
+	ctx.restore();
+}
+
+function loraDetachTargetIndicator(node) {
+	if (!node) return;
+	node._dbtagsTargetLocked = false;
+	if (node._dbtagsLockWrap && node.onDrawForeground === node._dbtagsLockWrap) {
+		if (node._dbtagsLockOrigDraw) node.onDrawForeground = node._dbtagsLockOrigDraw;
+		else delete node.onDrawForeground;
+	}
+	delete node._dbtagsLockWrap;
+	delete node._dbtagsLockOrigDraw;
+	try { markLoraNodeDirty(node); } catch (e) { void 0; }
+}
+
+function loraAttachTargetIndicator(node) {
+	if (!node) return;
+	if (node._dbtagsLockWrap && node.onDrawForeground !== node._dbtagsLockWrap) {
+		delete node._dbtagsLockWrap;
+		delete node._dbtagsLockOrigDraw;
+	}
+	if (!node._dbtagsLockWrap) {
+		const orig = node.onDrawForeground;
+		const origFn = typeof orig === "function" ? orig : null;
+		const wrap = function(ctx) {
+			let ret;
+			if (origFn) ret = origFn.apply(this, arguments);
+			if (node._dbtagsTargetLocked) {
+				try { loraDrawTargetIndicator(ctx, node); } catch (e) { void 0; }
+			}
+			return ret;
+		};
+		node._dbtagsLockOrigDraw = origFn;
+		node._dbtagsLockWrap = wrap;
+		node.onDrawForeground = wrap;
+	}
+	node._dbtagsTargetLocked = true;
+	try { markLoraNodeDirty(node); } catch (e) { void 0; }
 }
 
 function resolveLoraTargetNode() {
@@ -8438,6 +8525,7 @@ class LoraDock {
 		this._autoSuppressKey = null;
 		this._lastSelKey = null;
 		this._targetKey = null;
+		this._indicatorNode = null;
 		this._x = 0;
 		this._y = 0;
 		this._hintTimer = 0;
@@ -10632,6 +10720,15 @@ class LoraDock {
 		if (!this.lockBtn) return;
 		const locked = !!(t && t.locked && t.node);
 		const hasTarget = !!(t && t.node);
+		const lockedNode = locked ? t.node : null;
+		if (this._indicatorNode && this._indicatorNode !== lockedNode) {
+			loraDetachTargetIndicator(this._indicatorNode);
+			this._indicatorNode = null;
+		}
+		if (lockedNode && this._indicatorNode !== lockedNode) {
+			loraAttachTargetIndicator(lockedNode);
+			this._indicatorNode = lockedNode;
+		}
 		this.lockBtn.classList.toggle("is-locked", locked);
 		this.lockBtn.setAttribute("aria-pressed", locked ? "true" : "false");
 		const tip = locked
@@ -10734,6 +10831,11 @@ class LoraDock {
 		this.closeRollPanel();
 		this.closePresetWin();
 		this.hideHoverPreview();
+		if (this._indicatorNode) {
+			loraDetachTargetIndicator(this._indicatorNode);
+			this._indicatorNode = null;
+		}
+		_loraTargetLock = null;
 		clearInterval(this._timer);
 		clearTimeout(this._hintTimer);
 		clearTimeout(this._wheelTimer);
