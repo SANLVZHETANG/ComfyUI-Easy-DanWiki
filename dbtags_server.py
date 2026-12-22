@@ -26,6 +26,7 @@ Optional debug log (only when $DBTAGS_DEBUG is set) writes to debug.log.
 """
 
 import asyncio
+import datetime
 import hashlib
 import json
 import math
@@ -197,25 +198,26 @@ async def get_image(request):
         wanted = large if size == "large" else small
         if wanted and os.path.isfile(os.path.join(BASE, wanted)):
             path = wanted
-        else:
-            other = small if size == "large" else large
-            if other and os.path.isfile(os.path.join(BASE, other)):
-                path = other
-                downgraded = True
-
-    # 2) exact cache file (manifest may have a path but the file is absent -
-    # this is exactly the 1,302/1,280 case on this machine)
+    # 2) exact cache file (wins over a downgraded pack file; also covers the
+    # "manifest has a path but the file is missing" case)
     if not path and cache:
         wanted = cache.get("large") if size == "large" else cache.get("small")
         if wanted and os.path.isfile(_cache_abs(wanted) or ""):
             path = wanted
             served_cache = True
-        else:
-            other = cache.get("small") if size == "large" else cache.get("large")
-            if other and os.path.isfile(_cache_abs(other) or ""):
-                path = other
-                served_cache = True
-                downgraded = True
+    # 3) pack other size -> downgraded, never cached
+    if not path and entry:
+        other = entry.get("small") if size == "large" else entry.get("large")
+        if other and os.path.isfile(os.path.join(BASE, other)):
+            path = other
+            downgraded = True
+    # 4) cache other size -> downgraded, never cached
+    if not path and cache:
+        other = cache.get("small") if size == "large" else cache.get("large")
+        if other and os.path.isfile(_cache_abs(other) or ""):
+            path = other
+            served_cache = True
+            downgraded = True
 
     if not path:
         _log("image 404: tag=%s size=%s r=%s" % (tag, size, ratings))
@@ -865,6 +867,12 @@ mimetypes.add_type("image/webp", ".webp")
 _img_cache = None
 _fetch_jobs = {}
 _fetch_sem = None
+_fetch_blocked_until = 0.0   # 403 (Cloudflare): global 10 min breaker
+_fetch_rate_until = 0.0      # 429: global cooldown from Retry-After (default 60s)
+IMG_FETCH_BLOCK_COOLDOWN = 600.0
+IMG_FETCH_RATE_COOLDOWN = 60.0
+IMG_FETCH_MAX_IMAGE_BYTES = 800 * 1024
+_IMG_CACHE_NAME_RE = re.compile(r"^[0-9a-f]{32}(?:_s)?\.(?:webp|jpg|jpeg|png)$")
 
 
 class _FetchMiss(Exception):
@@ -891,8 +899,41 @@ def _norm_ratings(raw):
 
 def _valid_fetch_tag(tag):
     return (isinstance(tag, str) and 0 < len(tag) <= 120
-            and not re.search(r"[/\\?#&%=@]", tag)
+            and not re.search(r"[/\\?#&%=@\x00-\x1f\x7f]", tag)
             and "://" not in tag and tag.strip() == tag)
+
+
+def _valid_fetch_image_url(url):
+    try:
+        u = urllib.parse.urlparse(url or "")
+        return (u.scheme == "https"
+                and u.hostname in ("cdn.donmai.us", "danbooru.donmai.us"))
+    except Exception:
+        return False
+
+
+def _retry_after_seconds(headers, default=IMG_FETCH_RATE_COOLDOWN):
+    try:
+        raw = (headers or {}).get("Retry-After")
+        if raw is None:
+            raw = (headers or {}).get("retry-after")
+    except Exception:
+        raw = None
+    if raw is not None:
+        try:
+            v = float(str(raw).strip())
+            return max(1.0, min(3600.0, v))
+        except (TypeError, ValueError):
+            pass
+        try:
+            from email.utils import parsedate_to_datetime
+            dt = parsedate_to_datetime(str(raw))
+            if dt is not None:
+                now = datetime.datetime.now(dt.tzinfo)
+                return max(1.0, min(3600.0, (dt - now).total_seconds()))
+        except Exception:
+            pass
+    return float(default)
 
 
 def _cache_key(tag, ratings):
@@ -909,8 +950,10 @@ def _cache_load():
             with open(IMG_CACHE_FILE, "r", encoding="utf-8") as f:
                 got = json.load(f)
             if isinstance(got, dict):
-                d["entries"] = got.get("entries") or {}
-                d["misses"] = got.get("misses") or {}
+                ent = got.get("entries")
+                mis = got.get("misses")
+                d["entries"] = ent if isinstance(ent, dict) else {}
+                d["misses"] = mis if isinstance(mis, dict) else {}
     except Exception as e:
         _log("img cache load failed: %r" % e)
     _img_cache = d
@@ -932,9 +975,12 @@ def _cache_save():
 def _cache_abs(rel):
     if not rel:
         return None
-    full = os.path.abspath(os.path.join(BASE, *str(rel).split("/")))
-    base = os.path.abspath(BASE)
-    return full if full.startswith(base + os.sep) else None
+    try:
+        full = os.path.abspath(os.path.join(BASE, *str(rel).split("/")))
+        base = os.path.abspath(IMG_CACHE_DIR)
+        return full if full.startswith(base + os.sep) else None
+    except Exception:
+        return None
 
 
 def _cache_get(tag, ratings):
@@ -989,7 +1035,13 @@ def _cache_clear(tag=None):
     for k in keys:
         e = d["entries"].pop(k)
         for fld in ("large", "small"):
-            p = _cache_abs((e or {}).get(fld))
+            rel = (e or {}).get(fld)
+            if not rel:
+                continue
+            name = str(rel).replace("\\", "/").split("/")[-1]
+            if not _IMG_CACHE_NAME_RE.match(name):
+                continue
+            p = _cache_abs(rel)
             if p and os.path.isfile(p):
                 try:
                     os.remove(p)
@@ -1073,11 +1125,28 @@ def _rank_key(p):
     return (_rating_rank(p), -p["_fetch_score"])
 
 
-def _rank_fetch_posts(posts, cat):
-    cands = [p for p in posts if _fetch_usable(p)]
-    for p in cands:
+def _cached_md5s():
+    d = _cache_load()
+    out = set()
+    for e in d["entries"].values():
+        if isinstance(e, dict) and e.get("md5"):
+            out.add(str(e.get("md5")).lower())
+    return out
+
+
+def _rank_fetch_posts(posts, cat, used_md5=None):
+    usable = [p for p in posts if _fetch_usable(p)]
+    for p in usable:
         p["_fetch_score"] = _fetch_score(p, cat)
-    cands.sort(key=_rank_key)
+    skip = {str(m).lower() for m in (used_md5 or ()) if m}
+    if skip:
+        fresh = [p for p in usable
+                 if str(p.get("md5") or "").lower() not in skip]
+        # Hard-skip images already used by another tag; if every usable
+        # candidate is already used, allow a duplicate instead of failing.
+        if fresh:
+            usable = fresh
+    cands = sorted(usable, key=_rank_key)
     if cat != 4:
         return (cands[0] if cands else None), cands
     cands = [p for p in cands if not (IMG_FETCH_MULTI & _fetch_tags(p))]
@@ -1100,6 +1169,12 @@ def _rank_fetch_posts(posts, cat):
 
 
 async def _fetch_danbooru(tag, ratings, cat, proxy):
+    global _fetch_blocked_until, _fetch_rate_until
+    now = time.time()
+    if now < _fetch_blocked_until:
+        raise _FetchMiss("blocked", "global 403 cooldown")
+    if now < _fetch_rate_until:
+        raise _FetchMiss("rate_limited", "global 429 cooldown")
     q = tag + " rating:" + ratings + " order:score"
     only = IMG_FETCH_ONLY if cat == 4 else IMG_FETCH_ONLY_LEAN
     # video-heavy tags (internal_cumshot etc.) can have 43/50 mp4 in the
@@ -1117,16 +1192,21 @@ async def _fetch_danbooru(tag, ratings, cat, proxy):
             async with sess.get(api, proxy=proxy, timeout=timeout,
                                 headers={"User-Agent": IMG_FETCH_UA}) as r:
                 if r.status == 403:
+                    _fetch_blocked_until = time.time() + IMG_FETCH_BLOCK_COOLDOWN
                     raise _FetchMiss("forbidden", "HTTP 403 from Danbooru")
                 if r.status == 429:
-                    raise _FetchMiss("network", "HTTP 429 rate limited")
+                    delay = _retry_after_seconds(getattr(r, "headers", None))
+                    _fetch_rate_until = time.time() + delay
+                    raise _FetchMiss("rate_limited",
+                                     "HTTP 429 rate limited (retry-after %ss)"
+                                     % int(delay))
                 if r.status != 200:
                     raise _FetchMiss("network",
                                      "HTTP %s from Danbooru" % r.status)
                 posts = await r.json()
             if not isinstance(posts, list):
                 posts = []
-            chosen, cands = _rank_fetch_posts(posts, cat)
+            chosen, cands = _rank_fetch_posts(posts, cat, _cached_md5s())
             if chosen or not posts:
                 break
         if not chosen:
@@ -1136,11 +1216,12 @@ async def _fetch_danbooru(tag, ratings, cat, proxy):
 
         p = chosen
         typ, url = _fetch_variant(p)
-        u = urllib.parse.urlparse(url)
-        if u.scheme != "https" or u.hostname not in ("cdn.donmai.us",
-                                                     "danbooru.donmai.us"):
-            raise _FetchMiss("filtered", "untrusted image host: %s" % u.hostname)
-        md5 = p.get("md5") or hashlib.md5(url.encode()).hexdigest()
+        if not _valid_fetch_image_url(url):
+            host = urllib.parse.urlparse(url or "").hostname
+            raise _FetchMiss("filtered", "untrusted image host: %s" % host)
+        md5 = str(p.get("md5") or hashlib.md5(url.encode()).hexdigest()).lower()
+        if not re.fullmatch(r"[0-9a-f]{32}", md5):
+            raise _FetchMiss("filtered", "bad md5 in post")
         sub = os.path.join(IMG_CACHE_DIR, md5[:2], md5[2:4])
         os.makedirs(sub, exist_ok=True)
         ext = "webp" if ".webp" in url else ("png" if p.get("file_ext") == "png"
@@ -1149,19 +1230,28 @@ async def _fetch_danbooru(tag, ratings, cat, proxy):
         small_path = os.path.join(sub, md5 + "_s.jpg")
         if not os.path.isfile(large_path):
             async with sess.get(url, proxy=proxy, timeout=timeout,
-                                headers={"User-Agent": IMG_FETCH_UA}) as r:
+                                headers={"User-Agent": IMG_FETCH_UA},
+                                allow_redirects=False) as r:
+                if r.status == 403:
+                    _fetch_blocked_until = time.time() + IMG_FETCH_BLOCK_COOLDOWN
+                    raise _FetchMiss("forbidden", "image HTTP 403")
+                if r.status == 429:
+                    delay = _retry_after_seconds(getattr(r, "headers", None))
+                    _fetch_rate_until = time.time() + delay
+                    raise _FetchMiss("rate_limited",
+                                     "image HTTP 429 rate limited")
                 if r.status != 200:
                     raise _FetchMiss("network", "image HTTP %s" % r.status)
                 clen = int(r.headers.get("Content-Length") or 0)
-                if clen > 800 * 1024:
+                if clen > IMG_FETCH_MAX_IMAGE_BYTES:
                     raise _FetchMiss("filtered", "image over 800KB")
                 buf = bytearray()
                 async for chunk in r.content.iter_chunked(1 << 16):
                     buf.extend(chunk)
-                    if len(buf) > 800 * 1024:
+                    if len(buf) > IMG_FETCH_MAX_IMAGE_BYTES:
                         raise _FetchMiss("filtered", "image over 800KB")
     if buf is not None:
-        if len(buf) > 800 * 1024:
+        if len(buf) > IMG_FETCH_MAX_IMAGE_BYTES:
             raise _FetchMiss("filtered", "image over 800KB")
         tmp = large_path + ".part"
         with open(tmp, "wb") as f:
@@ -1205,7 +1295,8 @@ async def _fetch_worker(key, tag, ratings, cat):
         _log("img fetch done: %s [%s] post=%s" %
              (tag, ratings, entry.get("post_id")))
     except _FetchMiss as e:
-        _neg_put(tag, ratings, e.reason)
+        if e.reason in IMG_NEG_TTL:
+            _neg_put(tag, ratings, e.reason)
         job.update(state="miss", reason=e.reason, detail=e.detail,
                    finished=time.time())
         _log("img fetch miss: %s [%s] %s %s" %
