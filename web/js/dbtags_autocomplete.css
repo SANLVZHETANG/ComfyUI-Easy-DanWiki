@@ -2983,6 +2983,28 @@ button.dbtags-ac-lora-apply {
 	transform: translateY(1px);
 }
 
+/* v0.6.1 target lock button (chain-link bind icon next to target label) */
+.dbtags-ac-loradock-lock {
+	padding: 0;
+	line-height: 1;
+	opacity: 0.55;
+}
+.dbtags-ac-loradock-lock svg {
+	display: block;
+	width: 13px;
+	height: 13px;
+	pointer-events: none;
+}
+.dbtags-ac-loradock-lock:hover {
+	opacity: 1;
+}
+.dbtags-ac-loradock-lock.is-locked {
+	opacity: 1;
+	border-color: var(--dbtags-ac-highlight);
+	color: var(--dbtags-ac-highlight);
+	background: var(--dbtags-ac-selected, rgba(127, 127, 127, 0.12));
+}
+
 /* v0.6.1 LoRA presets window (header bookmark button) */
 .dbtags-ac-loradock-preset {
 	padding: 0;

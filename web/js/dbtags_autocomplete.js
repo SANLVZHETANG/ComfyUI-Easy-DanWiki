@@ -17,7 +17,7 @@ store actually changes (rebuild -> users re-fetch ~25MB by design); bump
 ASSET_V for any CSS/theming change (only ~66KB). Pure-js fixes need neither
 (ComfyUI serves this file itself with ETag/Last-Modified). */
 const DATA_V = "v0.4.7e";
-const ASSET_V = "a77";
+const ASSET_V = "a78";
 /* v0.5: image-POOL cache generation, decoupled from DATA_V (index).
    Every /dbtags/image URL carries &v=<IMG_V>; bump when the packs
    change (re-cuts, install-fixes, cache pollution) - pack refreshes
@@ -1891,8 +1891,34 @@ function loraSelectedNodes() {
 	return [];
 }
 
+/* v0.6.1: session-only pinned LoRA target (survives selection changes; cleared
+   automatically when the node is removed from the graph). */
+let _loraTargetLock = null;
+
+function loraLockedNode() {
+	const n = _loraTargetLock;
+	if (!n) return null;
+	try {
+		const g = app?.graph;
+		const nodes = (g && (g._nodes || g.nodes)) || [];
+		if (nodes.includes(n) && loraNodeSlots(n).length > 0) return n;
+	} catch (e) { /* ignore */ }
+	_loraTargetLock = null;
+	try { showLoraToast("锁定的 LoRA 节点已不在画布上，已解除锁定"); } catch (e) { void 0; }
+	return null;
+}
+
 function resolveLoraTargetNode() {
 	const selected = loraSelectedNodes().filter((n) => loraNodeSlots(n).length > 0);
+	const locked = loraLockedNode();
+	if (locked) {
+		return {
+			node: locked,
+			candidates: selected.length ? selected : [locked],
+			selected: selected.includes(locked),
+			locked: true,
+		};
+	}
 	if (selected.length) {
 		const node = selected.find((n) => n.type === "EasyDanWikiLoraLoader") || selected[0];
 		return { node, candidates: selected, selected: true };
@@ -6348,7 +6374,7 @@ const HELP = {
 	loraGenCkpt: "留空＝按 LoRA 元数据 ss_sd_model_name 自动匹配底模。",
 	loraGenLimit: "点一次「生成缺失预览」最多生成几张；0=全部。",
 	loraDock: "屏幕边缘的小标签「LoRA」：点开是可收起的悬浮面板，用来快速搜索/预览并套用到当前 LoraLoader 节点；不需要时收成小标签。",
-	loraDockAuto: "选中 LoRA 节点（LoraLoader / EasyDanWikiLoraLoader 等）时自动展开悬浮面板，选中其它节点或取消选择时自动收起；手动点开的不会被自动收起。",
+	loraDockAuto: "选中 LoRA 节点（LoraLoader / EasyDanWikiLoraLoader 等）时自动展开悬浮面板，选中其它节点或取消选择时自动收起；手动点开的不会被自动收起。锁定目标节点后，切换画布选择也不会改变目标或自动收起。",
 	fontFamily: "整个界面（候选列表、面板、悬浮窗与本设置窗）使用的字体；选「默认」即用系统 sans-serif。",
 };
 
@@ -8437,6 +8463,17 @@ class LoraDock {
 		this.panel = $el("div.dbtags-ac-loradock");
 		const title = $el("span.dbtags-ac-loradock-title", { textContent: "LoRA" });
 		this.targetEl = $el("span.dbtags-ac-loradock-target", { textContent: "" });
+		this.lockBtn = $el("button.dbtags-ac-loradock-btn.dbtags-ac-loradock-lock", {
+			type: "button",
+			title: "锁定当前目标节点（切换画布选择不影响面板目标）",
+		});
+		this.lockBtn.innerHTML = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>';
+		this.lockBtn.setAttribute("aria-label", "锁定目标节点");
+		this.lockBtn.setAttribute("aria-pressed", "false");
+		this.lockBtn.onclick = (e) => {
+			e.stopPropagation();
+			this.toggleTargetLock();
+		};
 		this.viewBtn = $el("button.dbtags-ac-loradock-btn.dbtags-ac-loradock-view", {
 			type: "button",
 			textContent: this.view === "list" ? "☰" : "▦",
@@ -8484,7 +8521,7 @@ class LoraDock {
 			this.collapse(true);
 		};
 		this.head = $el("div.dbtags-ac-loradock-head", {}, [
-			title, this.targetEl, this.viewBtn, rescanBtn, rollBtn, presetBtn, collapseBtn,
+			title, this.targetEl, this.lockBtn, this.viewBtn, rescanBtn, rollBtn, presetBtn, collapseBtn,
 		]);
 		this.search = $el("input.dbtags-ac-loradock-search", {
 			type: "search",
@@ -10591,6 +10628,42 @@ class LoraDock {
 		}
 	}
 
+	updateLockBtn(t) {
+		if (!this.lockBtn) return;
+		const locked = !!(t && t.locked && t.node);
+		const hasTarget = !!(t && t.node);
+		this.lockBtn.classList.toggle("is-locked", locked);
+		this.lockBtn.setAttribute("aria-pressed", locked ? "true" : "false");
+		const tip = locked
+			? `已锁定目标：${loraNodeLabel(t.node)}（切换画布选择不影响面板目标，点击解除锁定）`
+			: hasTarget
+				? `锁定目标：${loraNodeLabel(t.node)}（之后切换画布选择不影响面板目标）`
+				: "锁定目标节点：请先在画布上选中一个 LoRA 节点";
+		if (this.lockBtn.title !== tip) this.lockBtn.title = tip;
+		const aria = locked ? "已锁定目标节点，点击解除锁定" : "锁定目标节点";
+		if (this.lockBtn.getAttribute("aria-label") !== aria) this.lockBtn.setAttribute("aria-label", aria);
+	}
+
+	toggleTargetLock() {
+		const t = resolveLoraTargetNode();
+		if (t.locked && t.node) {
+			_loraTargetLock = null;
+			showLoraToast(`已解除锁定 ${loraNodeLabel(t.node)}`);
+			this.syncTarget();
+			return;
+		}
+		if (t.node && (t.selected || t.unique)) {
+			_loraTargetLock = t.node;
+			this._autoOpened = false;
+			showLoraToast(`已锁定目标 ${loraNodeLabel(t.node)}`);
+			this.syncTarget();
+			return;
+		}
+		showLoraToast(t.reason === "multiple"
+			? "画布有多个 LoRA 节点，请先选中要锁定的那一个"
+			: "请先选中一个 LoRA 节点再锁定");
+	}
+
 	syncTarget() {
 		if (!this.panel) return;
 		let t;
@@ -10600,6 +10673,7 @@ class LoraDock {
 			return;
 		}
 		const slots = t.node ? loraNodeSlots(t.node) : [];
+		this.updateLockBtn(t);
 		this.refreshBindUI();
 		const label = loraTargetLabel();
 		if (this.targetEl.textContent !== label) this.targetEl.textContent = label;
@@ -10644,7 +10718,7 @@ class LoraDock {
 					this.expand(false);
 					this._autoOpened = true;
 				}
-			} else if (this.open && this._autoOpened) {
+			} else if (this.open && this._autoOpened && !t.locked) {
 				this.collapse(false);
 			}
 		}
