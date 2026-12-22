@@ -8850,12 +8850,16 @@ class LoraDock {
 		this._wireResize();
 		this._onWinResize = () => {
 			this.closeEpochMenu();
-			this.closeRollPanel();
 			this.hideHoverPreview();
 			this.setSize(this._w, this._h);
 			this.setPos(this._x, this._y);
 			this.setTabPos(this._tabX, this._tabY);
 			if (this._presetWin) this.positionPresetWin();
+			if (this._rollPanel) {
+				const l = parseFloat(this._rollPanel.style.left);
+				const t = parseFloat(this._rollPanel.style.top);
+				if (Number.isFinite(l) && Number.isFinite(t)) this.placeRollPanel(this._rollPanel, l, t);
+			}
 		};
 		window.addEventListener("resize", this._onWinResize);
 
@@ -9378,14 +9382,6 @@ class LoraDock {
 		this._rollAnchor = anchor;
 		this._wireRollDrag(panel);
 		this.setRollBtnActive(true);
-		this._rollOnDown = (ev) => {
-			if (panel.contains(ev.target)) return;
-			if (anchor === ev.target || anchor.contains(ev.target)) return;
-			this.closeRollPanel();
-		};
-		this._rollOnResize = () => this.closeRollPanel();
-		document.addEventListener("pointerdown", this._rollOnDown, true);
-		window.addEventListener("resize", this._rollOnResize);
 	}
 
 	_wireRollDrag(panel) {
@@ -9433,14 +9429,6 @@ class LoraDock {
 	}
 
 	closeRollPanel() {
-		if (this._rollOnDown) {
-			document.removeEventListener("pointerdown", this._rollOnDown, true);
-			this._rollOnDown = null;
-		}
-		if (this._rollOnResize) {
-			window.removeEventListener("resize", this._rollOnResize);
-			this._rollOnResize = null;
-		}
 		if (this._rollPanel) {
 			try { this._rollPanel.remove(); } catch (e) { void 0; }
 			this._rollPanel = null;
@@ -10012,7 +10000,6 @@ class LoraDock {
 	openPresetWin(anchor) {
 		if (!anchor || !document.body) return;
 		this.closeEpochMenu();
-		this.closeRollPanel();
 		this.hideHoverPreview();
 		this._presetDraftPreview = null;
 		this._presetDraftTouched = false;
@@ -10250,7 +10237,6 @@ class LoraDock {
 
 	openEpochMenu(it, anchor) {
 		this.closeEpochMenu();
-		this.closeRollPanel();
 		this.hideHoverPreview();
 		if (!it || !anchor) return;
 		const versions = it.versions || [];
