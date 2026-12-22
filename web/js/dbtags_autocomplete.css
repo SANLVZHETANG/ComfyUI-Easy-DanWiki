@@ -2783,6 +2783,119 @@ button.dbtags-ac-lora-apply {
 	background: var(--dbtags-ac-selected, rgba(127, 127, 127, 0.12));
 }
 
+/* v0.6.1 LoRA weight roll popover (header dice button) */
+.dbtags-ac-loradock-rollpanel {
+	position: fixed;
+	z-index: 10030;
+	width: 242px;
+	max-width: calc(100vw - 12px);
+	padding: 9px;
+	border: 1px solid var(--dbtags-ac-border);
+	border-radius: 9px;
+	background: rgba(var(--dbtags-ac-bg-rgb), var(--dbtags-ac-alpha, 0.96));
+	color: var(--dbtags-ac-text);
+	box-shadow: 0 10px 28px rgba(0, 0, 0, 0.38);
+	backdrop-filter: blur(6px);
+	font-family: var(--dbtags-ac-family);
+	font-size: 11px;
+	user-select: none;
+}
+.dbtags-ac-loradock-rollhead {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	padding: 0 1px 7px;
+	font-size: 12px;
+	font-weight: 700;
+}
+.dbtags-ac-loradock-rollclose {
+	flex: none;
+	width: 18px;
+	height: 18px;
+	padding: 0;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	border: 1px solid var(--dbtags-ac-border);
+	border-radius: 4px;
+	background: var(--dbtags-ac-bg2);
+	color: var(--dbtags-ac-sub);
+	font-family: inherit;
+	font-size: 11px;
+	line-height: 1;
+	cursor: pointer;
+}
+.dbtags-ac-loradock-rollclose:hover {
+	background: rgba(127, 127, 127, 0.24);
+	color: var(--dbtags-ac-text);
+}
+.dbtags-ac-loradock-rollrow {
+	display: flex;
+	align-items: center;
+	gap: 7px;
+}
+.dbtags-ac-loradock-rollfield {
+	flex: 1 1 0;
+	min-width: 0;
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	color: var(--dbtags-ac-sub);
+	white-space: nowrap;
+}
+.dbtags-ac-loradock-rollfield input {
+	flex: 1 1 0;
+	min-width: 0;
+	width: 100%;
+	padding: 3px 4px;
+	border: 1px solid var(--dbtags-ac-border);
+	border-radius: 5px;
+	background: var(--dbtags-ac-bg2);
+	color: var(--dbtags-ac-text);
+	font-family: inherit;
+	font-size: 11px;
+	text-align: center;
+	-moz-appearance: textfield;
+	appearance: textfield;
+}
+.dbtags-ac-loradock-rollfield input:focus {
+	border-color: var(--dbtags-ac-highlight);
+	outline: none;
+}
+.dbtags-ac-loradock-rollfield input::-webkit-inner-spin-button,
+.dbtags-ac-loradock-rollfield input::-webkit-outer-spin-button {
+	-webkit-appearance: none;
+	margin: 0;
+}
+.dbtags-ac-loradock-rollhint {
+	margin-top: 6px;
+	font-size: 10px;
+	line-height: 1.4;
+	color: var(--dbtags-ac-sub);
+}
+.dbtags-ac-loradock-rollgo {
+	width: 100%;
+	margin-top: 8px;
+	padding: 5px 8px;
+	border: 1px solid var(--dbtags-ac-highlight);
+	border-radius: 6px;
+	background: var(--dbtags-ac-selected, var(--dbtags-ac-bg2));
+	color: var(--dbtags-ac-highlight);
+	font-family: inherit;
+	font-size: 12px;
+	font-weight: 700;
+	line-height: 1.25;
+	cursor: pointer;
+}
+.dbtags-ac-loradock-rollgo:hover {
+	background: var(--dbtags-ac-highlight);
+	color: var(--dbtags-ac-bg);
+}
+.dbtags-ac-loradock-rollgo:active {
+	transform: translateY(1px);
+}
+
 /* v0.6.0 hover big preview card (tiles + rows); pointer-events none so it
    never steals hover/click and sits beside the dock panel */
 .dbtags-ac-loradock-hovercard {
