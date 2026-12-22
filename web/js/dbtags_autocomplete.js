@@ -17,7 +17,7 @@ store actually changes (rebuild -> users re-fetch ~25MB by design); bump
 ASSET_V for any CSS/theming change (only ~66KB). Pure-js fixes need neither
 (ComfyUI serves this file itself with ETag/Last-Modified). */
 const DATA_V = "v0.4.7e";
-const ASSET_V = "a74";
+const ASSET_V = "a75";
 /* v0.5: image-POOL cache generation, decoupled from DATA_V (index).
    Every /dbtags/image URL carries &v=<IMG_V>; bump when the packs
    change (re-cuts, install-fixes, cache pollution) - pack refreshes
@@ -310,6 +310,30 @@ function loraRandomStrength(min, max) {
 	const lo = Math.min(min, max);
 	const hi = Math.max(min, max);
 	return Math.round(Math.max(lo, Math.min(hi, lo + Math.random() * (hi - lo))) * 100) / 100;
+}
+/* v0.6.1: slot locks for the weight roll (normalized LoRA file keys; locked slots keep their weight) */
+function loraRollLockList() {
+	try {
+		const arr = JSON.parse(Config.get("loraRollLocks", "[]") || "[]");
+		const out = [];
+		if (Array.isArray(arr)) {
+			for (const raw of arr) {
+				const k = normLoraPath(raw);
+				if (k && !out.includes(k)) out.push(k);
+			}
+		}
+		return out;
+	} catch (e) {
+		return [];
+	}
+}
+function loraRollLockSave(list) {
+	const out = [];
+	for (const raw of (list || [])) {
+		const k = normLoraPath(raw);
+		if (k && !out.includes(k)) out.push(k);
+	}
+	try { Config.set("loraRollLocks", JSON.stringify(out)); } catch (e) { void 0; }
 }
 
 /* HUD keeps its own translucency; unset ("" ) => follow the global 不透明度 */
@@ -4227,6 +4251,7 @@ const SETTING_DEFS = {
 	loraWheelFastStep: 0.5,
 	loraRollMin: 0.3,
 	loraRollMax: 1.2,
+	loraRollLocks: "[]",
 	loraStrengthMemory: "{}",
 	loraPreview: "true",
 	loraTopN: 8,
@@ -8928,13 +8953,62 @@ class LoraDock {
 	}
 
 	refreshRollInfo() {
-		if (!this._rollInfoEl) return;
 		const { node, slots } = this.getTargetState();
-		const n = node ? slots.filter((sl) => loraSlotActive(sl)).length : 0;
-		const txt = !node ? "未找到可用的 LoRA 节点"
-			: n ? `当前节点已激活 ${n} 个 LoRA · 范围 0–2`
-			: "当前节点没有已激活的 LoRA";
-		if (this._rollInfoEl.textContent !== txt) this._rollInfoEl.textContent = txt;
+		const activeAll = node ? slots.filter((sl) => loraSlotActive(sl)) : [];
+		const lockSet = new Set(loraRollLockList());
+		const lockedN = activeAll.filter((sl) => lockSet.has(normLoraPath(loraSlotValue(sl)))).length;
+		if (this._rollInfoEl) {
+			const n = activeAll.length;
+			const txt = !node ? "未找到可用的 LoRA 节点"
+				: n ? `当前节点已激活 ${n} 个 LoRA${lockedN ? ` · 已锁定 ${lockedN} 个` : ""} · 范围 0–2`
+				: "当前节点没有已激活的 LoRA";
+			if (this._rollInfoEl.textContent !== txt) this._rollInfoEl.textContent = txt;
+		}
+		if (!this._rollLocksBox || !this._rollLocksEl) return;
+		const sig = `${node ? node.id : "none"}:` + activeAll.map((sl) => {
+			const k = normLoraPath(loraSlotValue(sl));
+			return `${sl.index}=${k}:${lockSet.has(k) ? 1 : 0}`;
+		}).join("|");
+		if (sig === this._rollSig) return;
+		this._rollSig = sig;
+		this._rollLocksEl.replaceChildren();
+		this._rollLocksBox.style.display = activeAll.length ? "" : "none";
+		for (const slot of activeAll) {
+			const file = String(loraSlotValue(slot) || "");
+			const key = normLoraPath(file);
+			const locked = lockSet.has(key);
+			const base = file.replace(/\\/g, "/").split("/").pop() || file;
+			const label = base.replace(/\.[a-z0-9]+$/i, "") || base;
+			const rowEl = $el("button.dbtags-ac-loradock-rollslot", {
+				type: "button",
+				title: `${file}\n点击${locked ? "解锁" : "锁定"}：锁定的槽位在抽卡时保持当前权重不变`,
+			});
+			if (locked) rowEl.classList.add("is-locked");
+			rowEl.setAttribute("aria-pressed", locked ? "true" : "false");
+			rowEl.append(
+				$el("span.dbtags-ac-loradock-rollslot-box", { textContent: locked ? "✓" : "" }),
+				$el("span.dbtags-ac-loradock-rollslot-no", { textContent: `槽${slot.index}` }),
+				$el("span.dbtags-ac-loradock-rollslot-name", { textContent: label }),
+			);
+			rowEl.onclick = (e) => {
+				e.preventDefault();
+				e.stopPropagation();
+				this.toggleRollLock(key);
+			};
+			this._rollLocksEl.append(rowEl);
+		}
+	}
+
+	toggleRollLock(key) {
+		const k = normLoraPath(key);
+		if (!k) return;
+		const list = loraRollLockList();
+		const i = list.indexOf(k);
+		if (i >= 0) list.splice(i, 1);
+		else list.push(k);
+		loraRollLockSave(list);
+		this._rollSig = null;
+		this.refreshRollInfo();
 	}
 
 	toggleRollPanel(anchor) {
@@ -8994,13 +9068,20 @@ class LoraDock {
 			field("最低", this.rollMin), field("最高", this.rollMax),
 		]);
 		this._rollInfoEl = $el("div.dbtags-ac-loradock-rollhint");
+		this._rollLocksEl = $el("div.dbtags-ac-loradock-rollslist");
+		this._rollLocksBox = $el("div.dbtags-ac-loradock-rolllocks", {}, [
+			$el("div.dbtags-ac-loradock-rolllocks-head", { textContent: "锁定槽位（不参与抽卡，点击切换）" }),
+			this._rollLocksEl,
+		]);
+		this._rollLocksBox.style.display = "none";
+		this._rollSig = null;
 		const go = $el("button.dbtags-ac-loradock-rollgo", {
 			type: "button", textContent: "随机抽卡",
-			title: "按最低–最高范围，为当前目标节点所有已激活 LoRA 随机设置权重（仅模型强度）",
+			title: "按最低–最高范围，为当前目标节点未锁定的已激活 LoRA 随机设置权重（仅模型强度）",
 		});
 		go.onclick = (e) => { e.stopPropagation(); this.rollWeights(); };
 		this.rollGoBtn = go;
-		panel.append(head, row, this._rollInfoEl, go);
+		panel.append(head, row, this._rollInfoEl, this._rollLocksBox, go);
 		document.body.append(panel);
 		this.refreshRollInfo();
 		const r = anchor.getBoundingClientRect();
@@ -9040,6 +9121,9 @@ class LoraDock {
 		}
 		this._rollAnchor = null;
 		this._rollInfoEl = null;
+		this._rollLocksEl = null;
+		this._rollLocksBox = null;
+		this._rollSig = null;
 		this.rollMin = null;
 		this.rollMax = null;
 		this.rollGoBtn = null;
@@ -9055,9 +9139,17 @@ class LoraDock {
 			this.refreshRollInfo();
 			return;
 		}
-		const active = slots.filter((sl) => loraSlotActive(sl));
-		if (!active.length) {
+		const allActive = slots.filter((sl) => loraSlotActive(sl));
+		if (!allActive.length) {
 			showLoraToast("当前没有已激活的 LoRA，无法抽卡");
+			this.refreshRollInfo();
+			return;
+		}
+		const lockSet = new Set(loraRollLockList());
+		const active = allActive.filter((sl) => !lockSet.has(normLoraPath(loraSlotValue(sl))));
+		const lockedN = allActive.length - active.length;
+		if (!active.length) {
+			showLoraToast(`已激活的 ${lockedN} 个 LoRA 都已锁定，无法抽卡`);
 			this.refreshRollInfo();
 			return;
 		}
@@ -9081,16 +9173,16 @@ class LoraDock {
 			return;
 		}
 		markLoraNodeDirty(node);
-		if (this.activeSlot == null || !active.some((sl) => sl.index === this.activeSlot)) {
+		if (this.activeSlot == null || !allActive.some((sl) => sl.index === this.activeSlot)) {
 			this.activeSlot = active[0].index;
 		}
-		const aslot = active.find((sl) => sl.index === this.activeSlot) || active[0];
+		const aslot = allActive.find((sl) => sl.index === this.activeSlot) || active[0];
 		const activeVal = loraSlotStrength(aslot);
 		if (this.strength && document.activeElement !== this.strength) this.strength.value = String(activeVal);
 		Config.set("loraStrength", String(activeVal));
 		this.refreshSlotBadges();
 		this.refreshRollInfo();
-		showLoraToast(`已随机 ${done} 个 LoRA 权重（${range.min.toFixed(2)}–${range.max.toFixed(2)}）`);
+		showLoraToast(`已随机 ${done} 个 LoRA 权重（${range.min.toFixed(2)}–${range.max.toFixed(2)}）${lockedN ? ` · 跳过 ${lockedN} 个锁定` : ""}`);
 	}
 
 	activeItems(node = null, slots = null) {

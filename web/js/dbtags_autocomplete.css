@@ -2874,6 +2874,93 @@ button.dbtags-ac-lora-apply {
 	line-height: 1.4;
 	color: var(--dbtags-ac-sub);
 }
+.dbtags-ac-loradock-rolllocks {
+	margin-top: 6px;
+}
+.dbtags-ac-loradock-rolllocks-head {
+	margin-bottom: 4px;
+	font-size: 10px;
+	line-height: 1.3;
+	color: var(--dbtags-ac-sub);
+}
+.dbtags-ac-loradock-rollslist {
+	display: flex;
+	flex-direction: column;
+	gap: 3px;
+	max-height: 88px;
+	overflow-y: auto;
+	padding-right: 1px;
+}
+.dbtags-ac-loradock-rollslist::-webkit-scrollbar {
+	width: 6px;
+}
+.dbtags-ac-loradock-rollslist::-webkit-scrollbar-track {
+	background: transparent;
+}
+.dbtags-ac-loradock-rollslist::-webkit-scrollbar-thumb {
+	background: var(--dbtags-ac-border);
+	border-radius: 3px;
+}
+.dbtags-ac-loradock-rollslot {
+	display: flex;
+	align-items: center;
+	gap: 5px;
+	flex: none;
+	width: 100%;
+	min-width: 0;
+	padding: 3px 5px;
+	border: 1px solid var(--dbtags-ac-border);
+	border-radius: 5px;
+	background: var(--dbtags-ac-bg2);
+	color: var(--dbtags-ac-text);
+	font-family: inherit;
+	font-size: 10px;
+	line-height: 1.2;
+	text-align: left;
+	cursor: pointer;
+}
+.dbtags-ac-loradock-rollslot:hover {
+	background: rgba(127, 127, 127, 0.18);
+}
+.dbtags-ac-loradock-rollslot-box {
+	flex: none;
+	width: 12px;
+	height: 12px;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	border: 1px solid var(--dbtags-ac-border);
+	border-radius: 3px;
+	background: var(--dbtags-ac-bg);
+	color: var(--dbtags-ac-bg);
+	font-size: 9px;
+	font-weight: 700;
+	line-height: 1;
+}
+.dbtags-ac-loradock-rollslot.is-locked {
+	border-color: var(--dbtags-ac-highlight);
+	color: var(--dbtags-ac-highlight);
+	background: var(--dbtags-ac-selected, rgba(127, 127, 127, 0.12));
+}
+.dbtags-ac-loradock-rollslot.is-locked .dbtags-ac-loradock-rollslot-box {
+	border-color: var(--dbtags-ac-highlight);
+	background: var(--dbtags-ac-highlight);
+	color: var(--dbtags-ac-bg);
+}
+.dbtags-ac-loradock-rollslot-no {
+	flex: none;
+	color: var(--dbtags-ac-sub);
+}
+.dbtags-ac-loradock-rollslot.is-locked .dbtags-ac-loradock-rollslot-no {
+	color: var(--dbtags-ac-highlight);
+}
+.dbtags-ac-loradock-rollslot-name {
+	flex: 1;
+	min-width: 0;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
 .dbtags-ac-loradock-rollgo {
 	width: 100%;
 	margin-top: 8px;
