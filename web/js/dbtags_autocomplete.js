@@ -17,7 +17,7 @@ store actually changes (rebuild -> users re-fetch ~25MB by design); bump
 ASSET_V for any CSS/theming change (only ~66KB). Pure-js fixes need neither
 (ComfyUI serves this file itself with ETag/Last-Modified). */
 const DATA_V = "v0.4.7e";
-const ASSET_V = "a79";
+const ASSET_V = "a80";
 /* v0.5: image-POOL cache generation, decoupled from DATA_V (index).
    Every /dbtags/image URL carries &v=<IMG_V>; bump when the packs
    change (re-cuts, install-fixes, cache pollution) - pack refreshes
@@ -8597,6 +8597,13 @@ class LoraDock {
 		this._lastSelKey = null;
 		this._targetKey = null;
 		this._indicatorNode = null;
+		this._presetResize = null;
+		this._rollResize = null;
+		this._presetHoverCard = null;
+		this._presetHoverImg = null;
+		this._presetHoverName = null;
+		this._presetHoverUrl = "";
+		this._presetHoverAnchor = null;
 		this._x = 0;
 		this._y = 0;
 		this._hintTimer = 0;
@@ -8851,11 +8858,26 @@ class LoraDock {
 		this._onWinResize = () => {
 			this.closeEpochMenu();
 			this.hideHoverPreview();
+			this.hidePresetHoverPreview();
 			this.setSize(this._w, this._h);
 			this.setPos(this._x, this._y);
 			this.setTabPos(this._tabX, this._tabY);
-			if (this._presetWin) this.positionPresetWin();
+			if (this._presetWin) {
+				const pw = parseFloat(this._presetWin.style.width);
+				const ph = parseFloat(this._presetWin.style.height);
+				if (Number.isFinite(pw) && pw > 0) {
+					this.applyPresetWinSize(pw, Number.isFinite(ph) && ph > 0 ? ph : 0, false);
+				}
+				this.positionPresetWin();
+			}
 			if (this._rollPanel) {
+				if (this._rollPanel.classList.contains("is-sized")) {
+					const rw = parseFloat(this._rollPanel.style.width);
+					const rh = parseFloat(this._rollPanel.style.height);
+					if (Number.isFinite(rw) && rw > 0 && Number.isFinite(rh) && rh > 0) {
+						this.applyRollWinSize(this._rollPanel, rw, rh);
+					}
+				}
 				const l = parseFloat(this._rollPanel.style.left);
 				const t = parseFloat(this._rollPanel.style.top);
 				if (Number.isFinite(l) && Number.isFinite(t)) this.placeRollPanel(this._rollPanel, l, t);
@@ -9366,8 +9388,15 @@ class LoraDock {
 		});
 		go.onclick = (e) => { e.stopPropagation(); this.rollWeights(); };
 		this.rollGoBtn = go;
-		panel.append(head, row, this._rollInfoEl, this._rollLocksBox, go);
+		const rollResize = $el("div.dbtags-ac-loradock-resize", { title: "拖动调整窗口大小" });
+		this._rollResize = rollResize;
+		panel.append(head, row, this._rollInfoEl, this._rollLocksBox, go, rollResize);
 		document.body.append(panel);
+		const savedRW = parseFloat(Config.get("loraRollWin.w", ""));
+		const savedRH = parseFloat(Config.get("loraRollWin.h", ""));
+		if (Number.isFinite(savedRW) && savedRW > 0 && Number.isFinite(savedRH) && savedRH > 0) {
+			this.applyRollWinSize(panel, savedRW, savedRH);
+		}
 		this.refreshRollInfo();
 		const r = anchor.getBoundingClientRect();
 		const pw = panel.offsetWidth || 240;
@@ -9381,6 +9410,7 @@ class LoraDock {
 		this._rollPanel = panel;
 		this._rollAnchor = anchor;
 		this._wireRollDrag(panel);
+		this._wireRollResize(panel, rollResize);
 		this.setRollBtnActive(true);
 	}
 
@@ -9438,10 +9468,62 @@ class LoraDock {
 		this._rollLocksEl = null;
 		this._rollLocksBox = null;
 		this._rollSig = null;
+		this._rollResize = null;
 		this.rollMin = null;
 		this.rollMax = null;
 		this.rollGoBtn = null;
 		this.setRollBtnActive(false);
+	}
+
+	/* v0.6.1: resize helpers for the roll popover and preset window (both persist size) */
+	applyRollWinSize(panel, w, h) {
+		if (!panel) return null;
+		const maxW = Math.max(220, window.innerWidth - 12);
+		const maxH = Math.max(180, window.innerHeight - 12);
+		const nw = Math.round(Math.max(220, Math.min(maxW, Number(w) || 242)));
+		const nh = Math.round(Math.max(180, Math.min(maxH, Number(h) || 200)));
+		panel.style.width = nw + "px";
+		panel.style.height = nh + "px";
+		panel.classList.add("is-sized");
+		return { w: nw, h: nh };
+	}
+
+	_wireRollResize(panel, handle) {
+		if (!panel || !handle) return;
+		handle.addEventListener("pointerdown", (e) => {
+			if (e.button != null && e.button !== 0) return;
+			e.preventDefault();
+			e.stopPropagation();
+			const r = panel.getBoundingClientRect();
+			const sx = e.clientX, sy = e.clientY;
+			const startW = r.width, startH = r.height;
+			const left = parseFloat(panel.style.left) || r.left;
+			const top = parseFloat(panel.style.top) || r.top;
+			const prevSel = document.body.style.userSelect;
+			document.body.style.userSelect = "none";
+			panel.classList.add("is-resizing");
+			const onMove = (ev) => {
+				this.applyRollWinSize(panel, startW + (ev.clientX - sx), startH + (ev.clientY - sy));
+				this.placeRollPanel(panel, left, top);
+			};
+			const onUp = () => {
+				window.removeEventListener("pointermove", onMove, true);
+				window.removeEventListener("pointerup", onUp, true);
+				window.removeEventListener("pointercancel", onUp, true);
+				document.body.style.userSelect = prevSel;
+				panel.classList.remove("is-resizing");
+				const rr = panel.getBoundingClientRect();
+				const sz = this.applyRollWinSize(panel, rr.width, rr.height);
+				this.placeRollPanel(panel, left, top);
+				if (sz) {
+					Config.set("loraRollWin.w", String(sz.w));
+					Config.set("loraRollWin.h", String(sz.h));
+				}
+			};
+			window.addEventListener("pointermove", onMove, true);
+			window.addEventListener("pointerup", onUp, true);
+			window.addEventListener("pointercancel", onUp, true);
+		});
 	}
 
 	rollWeights() {
@@ -9555,7 +9637,7 @@ class LoraDock {
 	presetThumbFromImage(img) {
 		const iw = img.naturalWidth || img.width || 1;
 		const ih = img.naturalHeight || img.height || 1;
-		const scale = Math.min(1, 220 / Math.max(iw, ih));
+		const scale = Math.min(1, 360 / Math.max(iw, ih));
 		const w = Math.max(1, Math.round(iw * scale));
 		const h = Math.max(1, Math.round(ih * scale));
 		const cv = document.createElement("canvas");
@@ -9630,6 +9712,7 @@ class LoraDock {
 
 	updatePresetDraftUI() {
 		if (!this._presetDraftThumb || !this._presetDraftImg || !this._presetDraftPh) return;
+		if (this._presetHoverAnchor === this._presetDraftThumb) this.hidePresetHoverPreview();
 		const url = this.presetPreviewUrl(this._presetDraftPreview);
 		if (url) {
 			this._presetDraftImg.onerror = () => {
@@ -9680,6 +9763,7 @@ class LoraDock {
 
 	renderPresetList() {
 		if (!this._presetListEl) return;
+		this.hidePresetHoverPreview();
 		const list = loraPresetList();
 		if (this._presetCountEl) this._presetCountEl.textContent = list.length ? `${list.length} 个` : "";
 		this._presetListEl.replaceChildren();
@@ -9704,6 +9788,10 @@ class LoraDock {
 			} else {
 				thumb.append($el("span.dbtags-ac-lorapreset-ph", { textContent: initial }));
 			}
+			thumb.onmouseenter = () => {
+				if (url) this.showPresetHoverPreview(url, ps.name || "预设", thumb);
+			};
+			thumb.onmouseleave = () => this.hidePresetHoverPreview();
 			const items = ps.items || [];
 			const strengths = items.slice(0, 5).map((x) => Number(x.strength).toFixed(2)).join(" / ")
 				+ (items.length > 5 ? " …" : "");
@@ -10036,6 +10124,11 @@ class LoraDock {
 		this._presetDraftThumb = $el("div.dbtags-ac-lorapreset-thumb.dbtags-ac-lorapreset-draft", {}, [
 			this._presetDraftImg, this._presetDraftPh,
 		]);
+		this._presetDraftThumb.onmouseenter = () => {
+			const url = this.presetPreviewUrl(this._presetDraftPreview);
+			if (url) this.showPresetHoverPreview(url, "当前图片", this._presetDraftThumb);
+		};
+		this._presetDraftThumb.onmouseleave = () => this.hidePresetHoverPreview();
 		this._presetCurNameEl = $el("span.dbtags-ac-lorapreset-curname");
 		this._presetCurNameEl.textContent = "读取中…";
 		const curLine = $el("div.dbtags-ac-lorapreset-curline", {}, [
@@ -10080,15 +10173,130 @@ class LoraDock {
 		]);
 		this._presetListHead = $el("div.dbtags-ac-lorapreset-listhead", { textContent: "已保存预设" });
 		this._presetListEl = $el("div.dbtags-ac-lorapreset-list");
-		win.append(head, form, this._presetListHead, this._presetListEl);
+		this._presetListEl.addEventListener("scroll", () => this.hidePresetHoverPreview(), { passive: true });
+		this._presetResize = $el("div.dbtags-ac-loradock-resize", { title: "拖动调整窗口大小" });
+		win.append(head, form, this._presetListHead, this._presetListEl, this._presetResize);
 		document.body.append(win);
 		this._presetWin = win;
+		const savedPW = parseFloat(Config.get("loraPresetWin.w", ""));
+		const savedPH = parseFloat(Config.get("loraPresetWin.h", ""));
+		if (Number.isFinite(savedPW) && savedPW > 0 && Number.isFinite(savedPH) && savedPH > 0) {
+			this.applyPresetWinSize(savedPW, savedPH, false);
+		}
 		this.setPresetBtnActive(true);
 		this._wirePresetDrag();
+		this._wirePresetResize(this._presetResize);
 		this.updatePresetDraftUI();
 		this.renderPresetList();
 		this.positionPresetWin();
 		void this.syncPresetTempInfo({ autoDraft: true });
+	}
+
+	applyPresetWinSize(w, h, persist = false) {
+		const win = this._presetWin;
+		if (!win) return null;
+		const maxW = Math.max(300, window.innerWidth - 16);
+		const maxH = Math.max(240, window.innerHeight - 16);
+		const nw = Math.round(Math.max(300, Math.min(maxW, Number(w) || 388)));
+		const hasH = Number.isFinite(Number(h)) && Number(h) > 0;
+		const nh = hasH ? Math.round(Math.max(240, Math.min(maxH, Number(h)))) : 0;
+		win.style.width = nw + "px";
+		if (hasH) win.style.height = nh + "px";
+		if (persist) {
+			Config.set("loraPresetWin.w", String(nw));
+			if (hasH) Config.set("loraPresetWin.h", String(nh));
+		}
+		return { w: nw, h: hasH ? nh : null };
+	}
+
+	_wirePresetResize(handle) {
+		const win = this._presetWin;
+		if (!win || !handle) return;
+		handle.addEventListener("pointerdown", (e) => {
+			if (e.button != null && e.button !== 0) return;
+			e.preventDefault();
+			e.stopPropagation();
+			this.hidePresetHoverPreview();
+			const r = win.getBoundingClientRect();
+			const sx = e.clientX, sy = e.clientY;
+			const startW = r.width, startH = r.height;
+			const left = parseFloat(win.style.left) || r.left;
+			const top = parseFloat(win.style.top) || r.top;
+			const prevSel = document.body.style.userSelect;
+			document.body.style.userSelect = "none";
+			win.classList.add("is-resizing");
+			const onMove = (ev) => {
+				this.applyPresetWinSize(startW + (ev.clientX - sx), startH + (ev.clientY - sy), false);
+				this.placePresetWin(left, top);
+			};
+			const onUp = () => {
+				window.removeEventListener("pointermove", onMove, true);
+				window.removeEventListener("pointerup", onUp, true);
+				window.removeEventListener("pointercancel", onUp, true);
+				document.body.style.userSelect = prevSel;
+				win.classList.remove("is-resizing");
+				const rr = win.getBoundingClientRect();
+				this.applyPresetWinSize(rr.width, rr.height, true);
+				this.placePresetWin(left, top);
+			};
+			window.addEventListener("pointermove", onMove, true);
+			window.addEventListener("pointerup", onUp, true);
+			window.addEventListener("pointercancel", onUp, true);
+		});
+	}
+
+	ensurePresetHoverCard() {
+		if (this._presetHoverCard) return;
+		this._presetHoverImg = $el("img.dbtags-ac-loradock-hoverimg", { alt: "" });
+		this._presetHoverName = $el("span.dbtags-ac-loradock-hovername");
+		this._presetHoverCard = $el("div.dbtags-ac-loradock-hovercard.dbtags-ac-preset-hovercard", {}, [
+			this._presetHoverImg,
+			$el("div.dbtags-ac-loradock-hovercap", {}, [this._presetHoverName]),
+		]);
+		this._presetHoverImg.onload = () => {
+			if (this._presetHoverCard && this._presetHoverCard.style.display !== "none") this.positionPresetHoverPreview();
+		};
+		this._presetHoverImg.onerror = () => this.hidePresetHoverPreview();
+		document.body.append(this._presetHoverCard);
+	}
+
+	showPresetHoverPreview(url, label, anchor) {
+		if (!url || !this._presetWin) return;
+		this.ensurePresetHoverCard();
+		this._presetHoverAnchor = anchor || null;
+		if (this._presetHoverUrl !== url) {
+			this._presetHoverUrl = url;
+			this._presetHoverImg.src = url;
+		}
+		this._presetHoverName.textContent = label || "预览";
+		this._presetHoverName.title = label || "";
+		this._presetHoverCard.style.display = "flex";
+		this.positionPresetHoverPreview();
+	}
+
+	hidePresetHoverPreview() {
+		this._presetHoverAnchor = null;
+		if (this._presetHoverCard) this._presetHoverCard.style.display = "none";
+	}
+
+	positionPresetHoverPreview() {
+		const card = this._presetHoverCard;
+		const win = this._presetWin;
+		if (!card || !win || card.style.display === "none") return;
+		const cw = card.offsetWidth || 320;
+		const ch = card.offsetHeight || 360;
+		const wr = win.getBoundingClientRect();
+		const gap = 10;
+		let left = wr.left - cw - gap;
+		if (left < 8) left = wr.right + gap;
+		if (left + cw > window.innerWidth - 8) left = Math.max(8, window.innerWidth - cw - 8);
+		if (left < 8) left = 8;
+		const anchor = this._presetHoverAnchor && this._presetHoverAnchor.isConnected ? this._presetHoverAnchor : null;
+		const ar = anchor ? anchor.getBoundingClientRect() : null;
+		let top = ar ? ar.top - 6 : wr.top;
+		top = Math.max(8, Math.min(window.innerHeight - ch - 8, top));
+		card.style.left = Math.round(left) + "px";
+		card.style.top = Math.round(top) + "px";
 	}
 
 	_wirePresetDrag() {
@@ -10100,6 +10308,7 @@ class LoraDock {
 			if (e.target?.closest?.("button, input, select, a, textarea")) return;
 			e.preventDefault();
 			e.stopPropagation();
+			this.hidePresetHoverPreview();
 			const sx = e.clientX, sy = e.clientY;
 			const r = win.getBoundingClientRect();
 			const ox = r.left, oy = r.top;
@@ -10152,6 +10361,7 @@ class LoraDock {
 	}
 
 	closePresetWin() {
+		this.hidePresetHoverPreview();
 		if (this._presetWin) {
 			try { this._presetWin.remove(); } catch (e) { void 0; }
 			this._presetWin = null;
@@ -10165,6 +10375,7 @@ class LoraDock {
 		this._presetFileInput = null;
 		this._presetListEl = null;
 		this._presetListHead = null;
+		this._presetResize = null;
 		this._presetDraftPreview = null;
 		this._presetDraftTouched = false;
 		this._presetTempInfo = null;
@@ -11016,6 +11227,11 @@ class LoraDock {
 		this.closeRollPanel();
 		this.closePresetWin();
 		this.hideHoverPreview();
+		this.hidePresetHoverPreview();
+		if (this._presetHoverCard) {
+			try { this._presetHoverCard.remove(); } catch (e) { void 0; }
+			this._presetHoverCard = null;
+		}
 		if (this._indicatorNode) {
 			loraDetachTargetIndicator(this._indicatorNode);
 			this._indicatorNode = null;
