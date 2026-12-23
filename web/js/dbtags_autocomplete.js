@@ -366,6 +366,16 @@ function loraPresetList() {
 			if (pv.kind === "lora" && pv.file) preview = { kind: "lora", file: String(pv.file) };
 			else if (pv.kind === "data" && typeof pv.data === "string" && pv.data.startsWith("data:image/")) {
 				preview = { kind: "data", data: pv.data };
+				// optional hi-res companion for hover previews (kept small so old presets stay untouched)
+				if (typeof pv.big === "string" && pv.big.startsWith("data:image/") && pv.big.length <= 2400000) {
+					preview.big = pv.big;
+				}
+				if (typeof pv.tempName === "string" && pv.tempName
+					&& pv.tempName === pv.tempName.split(/[\\/]/).pop()
+					&& !/[\x00-\x1f]/.test(pv.tempName)) {
+					preview.tempName = pv.tempName;
+					if (pv.tempMtime != null) preview.tempMtime = String(pv.tempMtime).replace(/[^0-9]/g, "").slice(0, 24);
+				}
 			}
 		}
 		let id = String(p.id || "");
@@ -8604,6 +8614,8 @@ class LoraDock {
 		this._presetHoverName = null;
 		this._presetHoverUrl = "";
 		this._presetHoverAnchor = null;
+		this._presetHoverFallback = "";
+		this._presetHoverFallbackTried = false;
 		this._x = 0;
 		this._y = 0;
 		this._hintTimer = 0;
@@ -9634,10 +9646,10 @@ class LoraDock {
 		}
 	}
 
-	presetThumbFromImage(img) {
+	_presetEncodeImage(img, maxSide, quality) {
 		const iw = img.naturalWidth || img.width || 1;
 		const ih = img.naturalHeight || img.height || 1;
-		const scale = Math.min(1, 360 / Math.max(iw, ih));
+		const scale = Math.min(1, maxSide / Math.max(iw, ih));
 		const w = Math.max(1, Math.round(iw * scale));
 		const h = Math.max(1, Math.round(ih * scale));
 		const cv = document.createElement("canvas");
@@ -9647,7 +9659,33 @@ class LoraDock {
 		ctx.fillStyle = "#ffffff";
 		ctx.fillRect(0, 0, w, h);
 		ctx.drawImage(img, 0, 0, w, h);
-		return cv.toDataURL("image/jpeg", 0.82);
+		return cv.toDataURL("image/jpeg", quality);
+	}
+
+	presetThumbFromImage(img) {
+		return this._presetEncodeImage(img, 360, 0.82);
+	}
+
+	/* v0.6.1: local uploads keep a larger in-memory copy so the hover big
+	   preview stays sharp instead of upscaling the 360px thumbnail. */
+	presetBigFromImage(img) {
+		try { return this._presetEncodeImage(img, 1100, 0.85); } catch (e) { return ""; }
+	}
+
+	/* URL used by the hover big preview: prefer the original full-res source
+	   (ComfyUI temp image / loRA preview / uploaded hi-res copy); the stored
+	   thumbnail is only the fallback. */
+	presetHoverUrl(pv) {
+		if (!pv) return "";
+		if (pv.kind === "data" && pv.tempName) {
+			let u = "/dbtags/temp/image?name=" + encodeURIComponent(pv.tempName);
+			if (pv.tempMtime) u += "&v=" + encodeURIComponent(pv.tempMtime);
+			return u;
+		}
+		if (pv.kind === "data" && typeof pv.big === "string" && pv.big.startsWith("data:image/")) {
+			return pv.big;
+		}
+		return this.presetPreviewUrl(pv);
 	}
 
 	loadUrlThumb(url) {
@@ -9692,7 +9730,10 @@ class LoraDock {
 		if (info) {
 			const data = await this.loadUrlThumb(info.url);
 			if (this._presetWin !== win || seq !== this._presetSeq) return null;
-			if (data) draft = { kind: "data", data };
+			if (data) {
+				draft = { kind: "data", data, tempName: info.name };
+				if (info.mtime_ns != null) draft.tempMtime = String(info.mtime_ns);
+			}
 		}
 		if (!draft && curLora) draft = { kind: "lora", file: curLora.file };
 		if (!draft) {
@@ -9746,8 +9787,9 @@ class LoraDock {
 				img.onload = () => {
 					try {
 						const data = this.presetThumbFromImage(img);
+						const big = this.presetBigFromImage(img);
 						if (!this._presetWin || !this._presetDraftThumb) return;
-						this._presetDraftPreview = { kind: "data", data };
+						this._presetDraftPreview = big ? { kind: "data", data, big } : { kind: "data", data };
 						this._presetDraftTouched = true;
 						this.updatePresetDraftUI();
 						showLoraToast("已选择本地图片作为预览图");
@@ -9789,7 +9831,8 @@ class LoraDock {
 				thumb.append($el("span.dbtags-ac-lorapreset-ph", { textContent: initial }));
 			}
 			thumb.onmouseenter = () => {
-				if (url) this.showPresetHoverPreview(url, ps.name || "预设", thumb);
+				const big = this.presetHoverUrl(ps.preview);
+				if (big) this.showPresetHoverPreview(big, ps.name || "预设", thumb, url);
 			};
 			thumb.onmouseleave = () => this.hidePresetHoverPreview();
 			const items = ps.items || [];
@@ -9856,6 +9899,11 @@ class LoraDock {
 		if (dp && dp.kind === "lora" && dp.file) preview = { kind: "lora", file: String(dp.file) };
 		else if (dp && dp.kind === "data" && typeof dp.data === "string" && dp.data.startsWith("data:image/")) {
 			preview = { kind: "data", data: dp.data };
+			if (typeof dp.big === "string" && dp.big.startsWith("data:image/")) preview.big = dp.big;
+			if (dp.tempName) {
+				preview.tempName = dp.tempName;
+				if (dp.tempMtime != null) preview.tempMtime = String(dp.tempMtime);
+			}
 		}
 		const now = Date.now();
 		if (idx >= 0) {
@@ -9866,7 +9914,15 @@ class LoraDock {
 				name, items, preview, createdAt: now, updatedAt: now,
 			});
 		}
-		if (!loraPresetSave(list)) {
+		let saved = loraPresetSave(list);
+		if (!saved && preview && preview.big) {
+			// quota guard: keep the small thumbnail, drop the in-storage hi-res copy
+			const slim = { kind: "data", data: preview.data };
+			if (idx >= 0) list[idx] = { ...list[idx], preview: slim };
+			else list[0] = { ...list[0], preview: slim };
+			saved = loraPresetSave(list);
+		}
+		if (!saved) {
 			showLoraToast("保存失败：本地存储空间不足");
 			return;
 		}
@@ -9939,7 +9995,10 @@ class LoraDock {
 		if (info) {
 			const data = await this.loadUrlThumb(info.url);
 			if (this._presetWin !== win) return;
-			if (data) pv = { kind: "data", data };
+			if (data) {
+				pv = { kind: "data", data, tempName: info.name };
+				if (info.mtime_ns != null) pv.tempMtime = String(info.mtime_ns);
+			}
 		}
 		if (!pv) {
 			const cur = this.presetCurrentLora();
@@ -9954,7 +10013,12 @@ class LoraDock {
 		const i = list.findIndex((p) => p.id === id);
 		if (i < 0) return;
 		list[i] = { ...list[i], preview: pv, updatedAt: Date.now() };
-		if (!loraPresetSave(list)) {
+		let saved = loraPresetSave(list);
+		if (!saved && pv.big) {
+			list[i] = { ...list[i], preview: { kind: "data", data: pv.data } };
+			saved = loraPresetSave(list);
+		}
+		if (!saved) {
 			showLoraToast("保存失败：本地存储空间不足");
 			return;
 		}
@@ -10125,8 +10189,9 @@ class LoraDock {
 			this._presetDraftImg, this._presetDraftPh,
 		]);
 		this._presetDraftThumb.onmouseenter = () => {
-			const url = this.presetPreviewUrl(this._presetDraftPreview);
-			if (url) this.showPresetHoverPreview(url, "当前图片", this._presetDraftThumb);
+			const thumb = this.presetPreviewUrl(this._presetDraftPreview);
+			const big = this.presetHoverUrl(this._presetDraftPreview);
+			if (big) this.showPresetHoverPreview(big, "当前图片", this._presetDraftThumb, thumb);
 		};
 		this._presetDraftThumb.onmouseleave = () => this.hidePresetHoverPreview();
 		this._presetCurNameEl = $el("span.dbtags-ac-lorapreset-curname");
@@ -10256,14 +10321,26 @@ class LoraDock {
 		this._presetHoverImg.onload = () => {
 			if (this._presetHoverCard && this._presetHoverCard.style.display !== "none") this.positionPresetHoverPreview();
 		};
-		this._presetHoverImg.onerror = () => this.hidePresetHoverPreview();
+		this._presetHoverImg.onerror = () => {
+			if (!this._presetHoverCard || this._presetHoverCard.style.display === "none") return;
+			const fb = this._presetHoverFallback;
+			if (fb && !this._presetHoverFallbackTried && fb !== this._presetHoverUrl) {
+				this._presetHoverFallbackTried = true;
+				this._presetHoverUrl = fb;
+				this._presetHoverImg.src = fb;
+				return;
+			}
+			this.hidePresetHoverPreview();
+		};
 		document.body.append(this._presetHoverCard);
 	}
 
-	showPresetHoverPreview(url, label, anchor) {
+	showPresetHoverPreview(url, label, anchor, fallbackUrl) {
 		if (!url || !this._presetWin) return;
 		this.ensurePresetHoverCard();
 		this._presetHoverAnchor = anchor || null;
+		this._presetHoverFallback = (fallbackUrl && fallbackUrl !== url) ? fallbackUrl : "";
+		this._presetHoverFallbackTried = false;
 		if (this._presetHoverUrl !== url) {
 			this._presetHoverUrl = url;
 			this._presetHoverImg.src = url;

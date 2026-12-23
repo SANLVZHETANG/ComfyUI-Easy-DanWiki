@@ -3397,9 +3397,9 @@ button.dbtags-ac-lora-apply {
 	z-index: 10026;
 }
 .dbtags-ac-preset-hovercard .dbtags-ac-loradock-hoverimg {
-	width: min(340px, 40vw);
+	width: auto;
 	height: auto;
-	max-width: min(40vw, 340px);
+	max-width: min(40vw, 360px);
 	max-height: min(72vh, 620px);
 	object-fit: contain;
 }
