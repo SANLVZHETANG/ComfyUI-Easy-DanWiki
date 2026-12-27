@@ -656,6 +656,147 @@ html.dbtags-noblur .dbtags-ac-preview {
 	padding-right: 4px;
 }
 
+/* category tabs + header search + per-category panes */
+.dbtags-ac-styler-tabs {
+	display: flex;
+	align-items: flex-end;
+	gap: 2px;
+	padding: 4px 10px 0;
+	background: var(--dbtags-ac-bg2);
+	border-bottom: 1px solid var(--dbtags-ac-border);
+	flex-shrink: 0;
+}
+
+.dbtags-ac-styler-tab {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	padding: 3px 10px 2px;
+	margin-bottom: 1px;
+	background: transparent;
+	border: 1px solid transparent;
+	border-bottom: 0;
+	border-radius: 4px 4px 0 0;
+	color: var(--dbtags-ac-text);
+	font-family: inherit;
+	font-size: 12px;
+	opacity: 0.82;
+	cursor: pointer;
+	white-space: nowrap;
+}
+
+.dbtags-ac-styler-tab svg {
+	width: 12px;
+	height: 12px;
+	opacity: 0.8;
+	flex-shrink: 0;
+}
+
+.dbtags-ac-styler-tab:hover {
+	background: rgba(127, 127, 127, 0.10);
+	opacity: 1;
+}
+
+.dbtags-ac-styler-tab.on {
+	background: var(--dbtags-ac-bg);
+	border-color: var(--dbtags-ac-border);
+	font-weight: bold;
+	opacity: 1;
+	margin-bottom: -1px;
+	padding-bottom: 3px;
+}
+
+.dbtags-ac-styler-pane {
+	display: none;
+	flex-direction: column;
+	gap: 10px;
+}
+
+.dbtags-ac-styler-pane.on {
+	display: flex;
+}
+
+.dbtags-ac-styler-pane > * {
+	flex-shrink: 0;
+}
+
+.dbtags-ac-styler-searchbox {
+	margin-left: auto;
+	display: flex;
+	align-items: center;
+	height: 22px;
+	width: 180px;
+	padding: 0 5px;
+	background: var(--dbtags-ac-bg);
+	border: 1px solid var(--dbtags-ac-border);
+	border-radius: 4px;
+	cursor: default;
+	user-select: text;
+}
+
+.dbtags-ac-styler-head .dbtags-ac-styler-searchbox + .dbtags-ac-close {
+	margin-left: 0;
+}
+
+.dbtags-ac-styler-searchbox input {
+	flex: 1;
+	min-width: 0;
+	border: 0;
+	background: transparent;
+	outline: none;
+	padding: 0;
+	font-family: inherit;
+	font-size: 11px;
+	color: var(--dbtags-ac-text);
+	cursor: text;
+}
+
+.dbtags-ac-styler-searchbox input::placeholder {
+	color: var(--dbtags-ac-sub);
+	opacity: 0.85;
+}
+
+.dbtags-ac-styler-searchbox input::-webkit-search-cancel-button {
+	cursor: pointer;
+}
+
+.dbtags-ac-styler-search-hide {
+	display: none !important;
+}
+
+.dbtags-ac-styler.dbtags-ac-styler--searching .dbtags-ac-styler-pane {
+	display: flex;
+}
+
+.dbtags-ac-styler.dbtags-ac-styler--searching .dbtags-ac-styler-pane::before {
+	content: attr(data-title);
+	font-weight: bold;
+	font-size: 12px;
+	color: var(--dbtags-ac-text);
+	opacity: 0.72;
+	padding: 0 2px;
+}
+
+.dbtags-ac-styler--searching .dbtags-ac-styler-tab.on {
+	background: transparent;
+	border-color: transparent;
+	font-weight: normal;
+	margin-bottom: 1px;
+	padding-bottom: 2px;
+}
+
+.dbtags-ac-styler-noresults {
+	display: none;
+	padding: 14px 6px;
+	text-align: center;
+	color: var(--dbtags-ac-sub);
+	font-size: 12px;
+}
+
+.dbtags-ac-styler-noresults.on {
+	display: block;
+}
+
 .dbtags-ac-styler-row {
 	display: flex;
 	align-items: center;
@@ -1042,6 +1183,67 @@ html.dbtags-noblur .dbtags-ac-preview {
 	overflow: hidden;
 }
 
+/* preview bench (right column) layout fixes: the old fixed fit-content duo +
+   460px clip cut the preview panel off at the right/bottom whenever the list
+   width was large or the window narrower. Let the columns share the available
+   width and let the preview panel show its full content (the column scrolls). */
+.dbtags-ac-styler .dbtags-ac-styler-duo {
+	width: 100%;
+	max-width: 100%;
+	min-width: 0;
+	align-items: flex-start;
+}
+
+.dbtags-ac-styler .dbtags-ac-styler-duo > .dbtags-ac-styler-duolist {
+	flex: 1 1 var(--dbtags-ac-width);
+	min-width: 0;
+	max-width: 100%;
+}
+
+.dbtags-ac-styler .dbtags-ac-styler-duolist .dbtags-ac-styler-lab-list {
+	width: auto;
+	min-width: 0;
+	flex: 1 1 auto;
+	max-height: min(520px, calc(100vh - 360px));
+	overflow-y: auto;
+}
+
+.dbtags-ac-styler .dbtags-ac-styler-duo > .dbtags-ac-preview-wrap {
+	flex: 0 1 var(--dbtags-ac-panel-width);
+	width: auto;
+	min-width: 240px;
+	max-width: 46%;
+	max-height: none;
+	overflow: visible;
+	align-self: flex-start;
+}
+
+.dbtags-ac-styler .dbtags-ac-preview-wrap .dbtags-ac-panelstack {
+	max-width: 100%;
+	overflow: visible;
+}
+
+.dbtags-ac-styler .dbtags-ac-preview-wrap .dbtags-ac-panel {
+	flex: 1 1 auto;
+	width: auto;
+	min-width: 0;
+	max-height: none;
+	overflow: visible;
+}
+
+.dbtags-ac-styler .dbtags-ac-preview-wrap .dbtags-ac-panel-summary {
+	overflow-y: visible;
+	max-height: none;
+}
+
+.dbtags-ac-styler .dbtags-ac-preview-wrap .dbtags-ac-fakeimg {
+	height: 160px;
+}
+
+.dbtags-ac-styler .dbtags-ac-imgprior .dbtags-ac-fakeimg {
+	height: 220px;
+}
+
 .dbtags-ac-styler-lab {
 	width: 100%;
 	box-sizing: border-box;
@@ -1205,6 +1407,14 @@ html.dbtags-noblur .dbtags-ac-preview {
 	display: block;
 	max-width: min(56vw, 540px);
 	max-height: 72vh;
+}
+.dbtags-ac-imgcard--lora .dbtags-ac-imgcard-base {
+	padding: 5px 8px 6px;
+	border-top: 1px solid var(--dbtags-ac-border);
+	color: var(--dbtags-ac-sub);
+	font-size: 11px;
+	line-height: 1.3;
+	word-break: break-all;
 }
 
 /* 悬浮窗图片上的“查看大图”浮标：鼠标移到 HUD 图上即时出现，
@@ -2329,6 +2539,35 @@ button.dbtags-ac-ip-chip {
 	gap: 6px;
 	margin: 6px 8px 0;
 }
+.dbtags-ac-loradock-baserow {
+	flex: none;
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	margin: 6px 8px 0;
+	font-size: 11px;
+	color: var(--dbtags-ac-sub);
+}
+.dbtags-ac-loradock-baselbl {
+	flex: none;
+	white-space: nowrap;
+}
+.dbtags-ac-loradock-base {
+	flex: 1 1 auto;
+	min-width: 0;
+	height: 24px;
+	padding: 0 4px;
+	border: 1px solid var(--dbtags-ac-border);
+	border-radius: 6px;
+	background: var(--dbtags-ac-bg2);
+	color: var(--dbtags-ac-text);
+	font-family: inherit;
+	font-size: 11px;
+}
+.dbtags-ac-loradock-base:focus {
+	border-color: var(--dbtags-ac-highlight);
+	outline: none;
+}
 .dbtags-ac-loradock-filter {
 	flex: 1;
 	min-width: 0;
@@ -3391,6 +3630,15 @@ button.dbtags-ac-lora-apply {
 	font-size: 10px;
 	color: var(--dbtags-ac-sub);
 	white-space: nowrap;
+}
+.dbtags-ac-loradock-hoverbase {
+	padding: 0 8px 6px;
+	font-size: 10.5px;
+	line-height: 1.3;
+	color: var(--dbtags-ac-sub);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
 }
 /* preset window thumbnail hover big preview (above preset + dock windows) */
 .dbtags-ac-preset-hovercard {

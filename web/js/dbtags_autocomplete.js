@@ -17,7 +17,7 @@ store actually changes (rebuild -> users re-fetch ~25MB by design); bump
 ASSET_V for any CSS/theming change (only ~66KB). Pure-js fixes need neither
 (ComfyUI serves this file itself with ETag/Last-Modified). */
 const DATA_V = "v0.4.7e";
-const ASSET_V = "a80";
+const ASSET_V = "a83";
 /* v0.5: image-POOL cache generation, decoupled from DATA_V (index).
    Every /dbtags/image URL carries &v=<IMG_V>; bump when the packs
    change (re-cuts, install-fixes, cache pollution) - pack refreshes
@@ -1441,6 +1441,40 @@ function loraPreviewUrl(lora) {
 	return `${LORA_PREVIEW_URL}?name=${encodeURIComponent(lora.file)}&v=${lora.preview_v || lora.mtime || 0}`;
 }
 
+/* base-model helpers for the LoRA browser: group/filter by the matched
+   checkpoint (ckpt); unmatched LoRAs fall back to their architecture/base
+   name (e.g. lumina2（无匹配底模）) or 无匹配底模 when empty. */
+function loraBaseKey(lora) {
+	return String((lora && lora.ckpt) || "").trim();
+}
+
+function loraBaseLabelByKey(key) {
+	if (!key) return "无匹配底模";
+	if (key === "__unmatched__") return "无匹配底模";
+	if (key.startsWith("__unmatched__:")) {
+		const b = key.slice("__unmatched__:".length);
+		return b ? `${b}（无匹配底模）` : "无匹配底模";
+	}
+	return key.replace(/\.(safetensors|ckpt|pt|bin)$/i, "");
+}
+
+function loraBaseFilterKey(lora) {
+	const key = loraBaseKey(lora);
+	if (key) return key;
+	const b = String((lora && lora.base) || "").trim();
+	return b ? `__unmatched__:${b}` : "__unmatched__";
+}
+
+function loraBaseLabel(lora) {
+	const key = loraBaseKey(lora);
+	if (key) return loraBaseLabelByKey(key);
+	const b = String((lora && lora.base) || "").trim();
+	if (b) return `${b}（无匹配底模）`;
+	const sm = String((lora && lora.sd_model_name) || "").trim();
+	if (sm) return `${sm.replace(/\.(safetensors|ckpt|pt|bin)$/i, "")}（无匹配底模）`;
+	return "无匹配底模";
+}
+
 function loraTopTags(lora, n, excludeTrigger = true) {
 	const out = [];
 	const trig = normName(lora && lora.trigger ? lora.trigger : "");
@@ -2669,6 +2703,7 @@ function showLoraPreviewCard(lora) {
 			$el("span.dbtags-ac-imgcard-x", { textContent: "×", onclick: () => card.remove() }),
 		]),
 		$el("img.dbtags-ac-imgcard-img", { src: url }),
+		$el("div.dbtags-ac-imgcard-base", { textContent: `底模：${loraBaseLabel(lora)}` }),
 	]);
 	card.style.left = Math.max(8, (window.innerWidth - 380) / 2) + "px";
 	card.style.top = Math.max(8, (window.innerHeight - 400) / 2) + "px";
@@ -2772,19 +2807,26 @@ function buildItemRow(item, word) {
 	const parts = [];
 	if (matchType === "name") {
 		const disp = dispName(tag.name);
-		const needle = _showNoUnder ? word.replace(/_/g, " ") : word;
-		const pos = disp.toLowerCase().indexOf(needle);
-		parts.push(
-			$el(
-				"span.dbtags-ac-name",
-				{},
-				[
-					$el("span", { textContent: disp.substr(0, pos) }),
-					$el("span.dbtags-ac-highlight", { textContent: disp.substr(pos, needle.length) }),
-					$el("span", { textContent: disp.substr(pos + needle.length) }),
-				]
-			)
-		);
+		// lowercase the needle too: an uppercase query (e.g. "S") matched the
+		// name search but indexOf on the lowercased display returned -1, and the
+		// old substr(-1, len) split then moved the tag's last char to the front
+		const needle = (_showNoUnder ? word.replace(/_/g, " ") : word).toLowerCase();
+		const pos = needle ? disp.toLowerCase().indexOf(needle) : -1;
+		if (pos >= 0) {
+			parts.push(
+				$el(
+					"span.dbtags-ac-name",
+					{},
+					[
+						$el("span", { textContent: disp.substr(0, pos) }),
+						$el("span.dbtags-ac-highlight", { textContent: disp.substr(pos, needle.length) }),
+						$el("span", { textContent: disp.substr(pos + needle.length) }),
+					]
+				)
+			);
+		} else {
+			parts.push($el("span.dbtags-ac-name", { textContent: disp }));
+		}
 	} else {
 		parts.push($el("span.dbtags-ac-name", { textContent: dispName(tag.name) }));
 	}
@@ -3116,6 +3158,10 @@ class DBTagsAutoComplete {
 		const prevChar = before[tokenStart - 1];
 		const sep = prevChar === " " || prevChar === "\t" ? ", " : ",";
 		const ins = insertable(name) + sep;
+		// clicking a HUD/panel + button blurs the textarea; execCommand then
+		// ignored the programmatic selection and appended at the old caret
+		// (chaoduan + microskirt). Focus first so the range replacement sticks.
+		this.el.focus();
 		this.el.selectionStart = tokenStart;
 		this.el.selectionEnd = selEnd;
 		let pasted = true;
@@ -3538,6 +3584,9 @@ class DBTagsAutoComplete {
 		const after = this.el.value.slice(caret);
 		const sep = mode === "path" || after.trim().startsWith(",") ? "" : ", ";
 		const ins = text + sep;
+		// same blur fix as insertWikiTag: buttons clicked with the mouse blur
+		// the textarea before this runs
+		this.el.focus();
 		this.el.selectionStart = start;
 		this.el.selectionEnd = caret;
 		let pasted = true;
@@ -6551,6 +6600,16 @@ const HELP = {
 // for the long explanations we are moving off the rows)
 let _stylerTipEl = null;
 
+/* appearance window categories (top tab strip) — same order as the
+   sidebar-free grouping: 外观 / 补全与搜索 / 悬浮窗与预览 / LoRA / 数据与维护. */
+const STYLER_TABS = [
+	{ key: "look", name: "外观", icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a9 9 0 1 0 0 18h1.2a1.8 1.8 0 0 0 0-3.6h-.7a1.5 1.5 0 0 1 0-3H15a6 6 0 0 0 0-12Z"/><circle cx="7.5" cy="10" r="1"/><circle cx="10.5" cy="6.8" r="1"/><circle cx="15" cy="7.3" r="1"/></svg>' },
+	{ key: "search", name: "补全与搜索", icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.2 4.2"/></svg>' },
+	{ key: "hud", name: "悬浮窗与预览", icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="14" rx="2.2"/><path d="M3.5 9.2h17"/><path d="M7 13h5M7 16h3"/></svg>' },
+	{ key: "lora", name: "LoRA", icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><rect x="4" y="4" width="7" height="7" rx="1.6"/><rect x="13" y="4" width="7" height="7" rx="1.6"/><rect x="4" y="13" width="7" height="7" rx="1.6"/><path d="M16.5 13.5v6M13.5 16.5h6"/></svg>' },
+	{ key: "data", name: "数据与维护", icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><ellipse cx="12" cy="5.6" rx="7" ry="2.6"/><path d="M5 5.6v6.2c0 1.4 3.1 2.6 7 2.6s7-1.2 7-2.6V5.6"/><path d="M5 11.8V18c0 1.4 3.1 2.6 7 2.6s7-1.2 7-2.6v-6.2"/></svg>' },
+];
+
 class Styler {
 	constructor() {
 		this.swatchEls = [];
@@ -6559,7 +6618,18 @@ class Styler {
 		this._hudDemoTag = null;   // the tag currently shown in that demo
 		this.el = $el("div.dbtags-ac-styler");
 		const head = $el("div.dbtags-ac-styler-head", { textContent: "ComfyUI-Easy-DanWiki 设置和外观" });
-		head.append($el("button.dbtags-ac-close", {
+		this.searchInput = $el("input", { type: "search", placeholder: "搜索设置…" });
+		this.searchInput.setAttribute("aria-label", "搜索设置");
+		this.searchInput.oninput = () => this.#applySearch(this.searchInput.value.trim().toLowerCase());
+		this.searchInput.onkeydown = (e) => {
+			if (e.key === "Escape") {
+				this.searchInput.value = "";
+				this.#applySearch("");
+				this.searchInput.blur();
+				e.stopPropagation();
+			}
+		};
+		head.append($el("div.dbtags-ac-styler-searchbox", {}, [this.searchInput]), $el("button.dbtags-ac-close", {
 			textContent: "×",
 			title: "关闭",
 			onclick: () => this.close(),
@@ -6568,12 +6638,37 @@ class Styler {
 		this.ctrl = $el("div.dbtags-ac-styler-ctrl");
 		this.prev = $el("div.dbtags-ac-styler-prev");
 		this.body.append(this.ctrl, this.prev);
-		this.el.append(head, this.body);
+		// category tabs + one pane per category; #group() appends to this._pane
+		this.tabsBar = $el("div.dbtags-ac-styler-tabs");
+		this.tabBtns = {};
+		this.tabPanes = {};
+		for (const t of STYLER_TABS) {
+			const btn = $el("button.dbtags-ac-styler-tab", { type: "button" });
+			btn.innerHTML = t.icon + `<span>${t.name}</span>`;
+			btn.title = t.name;
+			btn.onclick = () => this.#showTab(t.key);
+			this.tabsBar.append(btn);
+			this.tabBtns[t.key] = btn;
+			const pane = $el("div.dbtags-ac-styler-pane");
+			pane.dataset.tab = t.key;
+			pane.dataset.title = t.name;
+			this.tabPanes[t.key] = pane;
+			this.ctrl.append(pane);
+		}
+		this.noResults = $el("div.dbtags-ac-styler-noresults", { textContent: "没有找到匹配的设置项" });
+		this.ctrl.append(this.noResults);
+		this._pane = this.tabPanes.look;
+		this._tab = "look";
+		this.el.append(head, this.tabsBar, this.body);
 		this.#buildControls();
+		this.#showTab("look");
 		this.#buildPreview();
 		document.body.append(this.el);
-		this.el.style.left = Math.max(8, (window.innerWidth - 860) / 2) + "px";
-		this.el.style.top = "56px";
+		// center using the real rendered width (the old fixed 860 left the
+		// 1240px-wide window hanging off the right edge on smaller screens)
+		const winW = this.el.offsetWidth || Math.min(1240, window.innerWidth * 0.96);
+		this.el.style.left = Math.max(8, (window.innerWidth - winW) / 2) + "px";
+		this.el.style.top = Math.min(56, Math.max(8, Math.round(window.innerHeight * 0.06))) + "px";
 		this.#wireDrag(head);
 		// a floating tooltip must not linger detached from its badge while the
 		// control column scrolls out from under it
@@ -6595,6 +6690,61 @@ class Styler {
 		if (_stylerTipEl) { _stylerTipEl.remove(); _stylerTipEl = null; }
 		this.el.remove();
 		_styler = null;
+	}
+
+	#showTab(key) {
+		if (!this.tabPanes || !this.tabPanes[key]) return;
+		if (this.searchInput && this.searchInput.value) {
+			this.searchInput.value = "";
+			this.#applySearch("");
+		}
+		this._tab = key;
+		for (const k of Object.keys(this.tabPanes)) {
+			this.tabPanes[k].classList.toggle("on", k === key);
+			this.tabBtns[k].classList.toggle("on", k === key);
+		}
+		this.ctrl.scrollTop = 0;
+		this.#tipHide?.();
+	}
+
+	/* settings search: filters rows in every category (panes shown together);
+	   group title (or the category name) matching keeps the whole group */
+	#applySearch(q) {
+		const searching = !!q;
+		this.el.classList.toggle("dbtags-ac-styler--searching", searching);
+		let totalShown = 0;
+		for (const key of Object.keys(this.tabPanes)) {
+			const pane = this.tabPanes[key];
+			let shown = 0;
+			for (const g of [...pane.children]) {
+				if (!g.classList.contains("dbtags-ac-styler-group")) continue;
+				const title = ((g.querySelector(":scope > b")?.textContent || "") + " " + pane.dataset.title).toLowerCase();
+				const rows = [...g.querySelectorAll(".dbtags-ac-styler-row")];
+				const titleHit = title.includes(q);
+				let rowHit = false;
+				for (const r of rows) {
+					const match = (r.textContent || "").toLowerCase().includes(q);
+					r.dataset.searchHit = match ? "1" : "";
+					if (match) rowHit = true;
+				}
+				// a matching group title shows the whole group only when no single
+				// row matched (e.g. "匹配规则" → whole group; "不透明度" → just the sliders)
+				const showAll = searching && titleHit && !rowHit;
+				let anyVisible = false;
+				for (const r of rows) {
+					const keep = !searching || showAll || r.dataset.searchHit === "1";
+					r.classList.toggle("dbtags-ac-styler-search-hide", !keep);
+					if (keep) anyVisible = true;
+				}
+				const show = !searching || titleHit || anyVisible;
+				g.classList.toggle("dbtags-ac-styler-search-hide", !show);
+				if (show) shown++;
+			}
+			pane.classList.toggle("dbtags-ac-styler-search-hide", searching && shown === 0);
+			totalShown += shown;
+		}
+		this.noResults?.classList.toggle("on", searching && totalShown === 0);
+		if (searching) this.#tipHide?.();
 	}
 
 	/* a stable, index-independent demo tag so the styler's live HUD preview has
@@ -6626,8 +6776,15 @@ class Styler {
 		const r = this.el.getBoundingClientRect();
 		const w = el.offsetWidth || 250;
 		const h = el.offsetHeight || 320;
-		let left = r.right - w - 16;
-		if (left < 8) left = Math.max(8, r.right - w - 8);
+		// prefer sitting beside the window so the live HUD never covers the
+		// preview bench; only fall back to overlapping the right edge when
+		// neither side has room (e.g. small screens)
+		let left = r.right + 12;
+		if (left + w > window.innerWidth - 8) {
+			const leftSide = r.left - w - 12;
+			left = leftSide >= 8 ? leftSide : r.right - w - 16;
+			if (left < 8) left = 8;
+		}
 		left = Math.max(8, Math.min(left, window.innerWidth - w - 8));
 		let top = Math.max(8, r.top + 92);
 		top = Math.min(top, Math.max(8, window.innerHeight - h - 8));
@@ -6877,7 +7034,7 @@ class Styler {
 	#group(title) {
 		const g = $el("div.dbtags-ac-styler-group");
 		g.append($el("b", { textContent: title }));
-		this.ctrl.append(g);
+		(this._pane || this.ctrl).append(g);
 		return g;
 	}
 
@@ -7071,6 +7228,7 @@ class Styler {
 	}
 
 	#buildControls() {
+		this._pane = this.tabPanes.look;
 		const gTheme = this.#group("主题");
 		const swRow = $el("div.dbtags-ac-styler-swatches");
 		this.themeSwRow = swRow;
@@ -7149,24 +7307,28 @@ class Styler {
 			this.#numSliderRow("列表宽度", "width", 240, 800, 340, "px"),
 		);
 
-		const gMatch = this.#group("匹配与搜索");
-		gMatch.append(
+		// ---- 补全与搜索 ----
+		this._pane = this.tabPanes.search;
+		const gLang = this.#group("语言与输入");
+		gLang.append(
 			this.#comboRow("语言选择", "lang", [["zh", "中文"], ["en", "English"]], "zh"),
 			this.#boolRow("别名表", "aliasTable"),
 			this.#comboRow("拼音命中", "pyMode", [["zh-first", "拼音结果靠前"], ["en-first", "英文结果靠前"], ["off", "关闭"]], "zh-first"),
 			this.#sliderRow("拼音最小长度", "pyMinLen", 1, 12, 4),
-			this.#comboRow("正文匹配", "fuzzy", [["always", "始终"], ["fallback", "兜底"], ["off", "关"]], "always"),
-			this.#boolRow("转义括号", "escParens", "true", "插入时 star_(sky) → star \\(sky\\)，防止括号被权重语法吞掉"),
-			// v0.4.8: prose-silence threshold (user wording 超出字符数后关闭匹配)
-			this.#comboRow("超出字符数后关闭匹配", "quietLen", [["0", "关"], ["6", "6 字符"], ["8", "8 字符"], ["10", "10 字符"], ["12", "12 字符"], ["16", "16 字符"], ["24", "24 字符"]], "10"),
-			this.#boolRow("逻辑检索", "logicGate", "true", "输入 sc:/search:/搜:（全角冒号也认）进入布尔查询：and=且（相邻也默认且）, or=或, not=排除其后的词; 词尾星=前缀锚定（neck*）、词首星=后缀锚定（*neck）。只在 sc: 开头生效；朝已收录 tag 打的字面会自动走正常检索。"),
-			this.#boolRow("LoRA 补全（lora: 前缀）", "loraGate", "true", "输入 lora:/lo:/LoRA： 打开 LoRA 候选；<lora: 开头进入 <lora:路径:强度> 语法模式。"),
-			this.#boolRow("仅 prompt 框启用兜底", "focusOnlyPrompt", "false", "严格模式：只给原生 prompt 组件保留联想，其它多行文本框（自建 prompt、注释、画布小框）一律不启用。代价：少数不走原生构造的第三方 prompt 框会失去联想。"),
-			this.#boolRow("插入去下划线", "insNoUnder", "true", "插入时 cat_ears → cat ears"),
-			this.#boolRow("列表去下划线", "showNoUnder", "false", "仅显示层：候选列表与面板标题用空格，插入和匹配仍用下划线"),
 		);
 
-		const gMode = this.#group("候选与数据");
+		const gMatch = this.#group("匹配规则");
+		gMatch.append(
+			this.#comboRow("正文匹配", "fuzzy", [["always", "始终"], ["fallback", "兜底"], ["off", "关"]], "always"),
+			// v0.4.8: prose-silence threshold (user wording 超出字符数后关闭匹配)
+			this.#comboRow("超出字符数后关闭匹配", "quietLen", [["0", "关"], ["6", "6 字符"], ["8", "8 字符"], ["10", "10 字符"], ["12", "12 字符"], ["16", "16 字符"], ["24", "24 字符"]], "10"),
+			this.#boolRow("仅 prompt 框启用兜底", "focusOnlyPrompt", "false", "严格模式：只给原生 prompt 组件保留联想，其它多行文本框（自建 prompt、注释、画布小框）一律不启用。代价：少数不走原生构造的第三方 prompt 框会失去联想。"),
+			this.#boolRow("转义括号", "escParens", "true", "插入时 star_(sky) → star \\(sky\\)，防止括号被权重语法吞掉"),
+			this.#boolRow("逻辑检索", "logicGate", "true", "输入 sc:/search:/搜:（全角冒号也认）进入布尔查询：and=且（相邻也默认且）, or=或, not=排除其后的词; 词尾星=前缀锚定（neck*）、词首星=后缀锚定（*neck）。只在 sc: 开头生效；朝已收录 tag 打的字面会自动走正常检索。"),
+			this.#boolRow("LoRA 补全（lora: 前缀）", "loraGate", "true", "输入 lora:/lo:/LoRA： 打开 LoRA 候选；<lora: 开头进入 <lora:路径:强度> 语法模式。"),
+		);
+
+		const gMode = this.#group("候选范围");
 		gMode.append(
 			this.#comboRow("显示范围", "mode", [["limit", "限量（热度过滤 + 数量上限）"], ["all", "全部显示（可能卡顿）"]], "limit"),
 			this.#numRow("最低post数(0=关)", "minPost", 500),
@@ -7185,8 +7347,16 @@ class Styler {
 		onIndexReady(() => this.#renderCatGroup());
 		_catReadyCbs.push(() => { if (this.gCat?.isConnected) this.#renderCatGroup(); });
 
-		const gPanel = this.#group("wiki 面板");
-		this.gPanel = gPanel;
+		const gInsert = this.#group("插入与按键");
+		gInsert.append(
+			this.#boolRow("插入去下划线", "insNoUnder", "true", "插入时 cat_ears → cat ears"),
+			this.#boolRow("列表去下划线", "showNoUnder", "false", "仅显示层：候选列表与面板标题用空格，插入和匹配仍用下划线"),
+			this.#boolRow("括号键导航", "bracketNav", "true"),
+		);
+
+		// ---- 悬浮窗与预览 ----
+		this._pane = this.tabPanes.hud;
+		const gBehavior = this.#group("详情载体与行为");
 		const modeNow = () =>
 			Config.get("hudMode", "false") === "true"
 				? "hud"
@@ -7207,12 +7377,14 @@ class Styler {
 			carrierSel,
 		]);
 		const cardRows = $el("div.dbtags-ac-styler-subgroup");
-		const hudRows = $el("div.dbtags-ac-styler-subgroup");
+		const hudBehaviorRows = $el("div.dbtags-ac-styler-subgroup");
+		const hudDisplayRows = $el("div.dbtags-ac-styler-subgroup");
 		const syncCarrier = () => {
 			const m = modeNow();
 			carrierSel.value = m;
 			cardRows.style.display = m === "panel" ? "" : "none";
-			hudRows.style.display = m === "hud" ? "" : "none";
+			hudBehaviorRows.style.display = m === "hud" ? "" : "none";
+			hudDisplayRows.style.display = m === "hud" ? "" : "none";
 		};
 		carrierSel.onchange = () => {
 			const v = carrierSel.value;
@@ -7247,11 +7419,28 @@ class Styler {
 			$el("span.dbtags-ac-styler-label", { textContent: " " }),
 			$el("button.dbtags-ac-styler-btn", { textContent: labelText, title: "取消独立设置，跟随候选列表", onclick }),
 		]);
-		hudRows.append(
+		hudBehaviorRows.append(
 			this.#boolRow("只在编辑提示词时候显示悬浮窗", "hudEditOnly", "false", "开启后：只有焦点在提示词输入框（正在编辑提示词）时悬浮窗才显示；点到画布、设置等其它地方自动隐藏（悬浮球也一起隐藏），回到提示词框时恢复原样；鼠标停在悬浮窗上或操作悬浮窗时保持显示；从候选列表移到悬浮窗（经过中间画布）也会保持显示。"),
 			this.#comboRow("输入候选词后", "hudOnType", [["clear", "清空详细页（变空白）"], ["keep", "保留当前详细页"]], "clear"),
 			this.#comboRow("点击X时", "hudClose", [["ball", "变为悬浮球"], ["clear", "直接关闭"]], "ball"),
 			this.#boolRow("双击标签页关闭所有标签页", "hudDblCloseAll", "false"),
+		);
+		hudDisplayRows.append(
+			this.#boolRow("wiki 正文", "hudWiki", "true"),
+			this.#boolRow("示例图", "hudImg", "true", "悬浮窗顶部显示示例图；不勾＝只看中文名和 wiki 正文"),
+			this.#comboRow("示例图尺寸", "hudImgMode", [["large", "大图"], ["small", "缩略图（悬浮看大图卡）"]], "large"),
+			this.#comboRow("图片优先", "hudImgPrior", [["false", "关（文字优先，图小正文多）"], ["true", "开（图片优先，图铺满）"]], "false"),
+		);
+		gBehavior.append(carrierRow, hudBehaviorRows);
+		// 悬浮窗外观：只对详情悬浮窗生效，放到「外观」页
+		const gHudLook = (() => {
+			const keep = this._pane;
+			this._pane = this.tabPanes.look;
+			const g = this.#group("悬浮窗外观");
+			this._pane = keep;
+			return g;
+		})();
+		gHudLook.append(
 			hudOpRow,
 			hudFollowRow("跟随全局不透明度", () => {
 				this.#set("hudOpacity", "");
@@ -7268,43 +7457,37 @@ class Styler {
 				hudFontRange.value = String(g);
 				hudFontValEl.textContent = g + "px";
 			}),
-			this.#boolRow("wiki 正文", "hudWiki", "true"),
-			this.#boolRow("示例图", "hudImg", "true", "悬浮窗顶部显示示例图；不勾＝只看中文名和 wiki 正文"),
-			this.#comboRow("示例图尺寸", "hudImgMode", [["large", "大图"], ["small", "缩略图（悬浮看大图卡）"]], "large"),
-			this.#comboRow("图片优先", "hudImgPrior", [["false", "关（文字优先，图小正文多）"], ["true", "开（图片优先，图铺满）"]], "false"),
 		);
-		gPanel.append(
-			carrierRow,
-			cardRows,
-			hudRows,
-			// feat2 rework: the hover-preview group must be visible under BOTH
-			// carriers (panel buried it inside cardRows; user: 悬浮窗没有), and
-			// option labels stay plain (user: 不要"秒出"字样)
-			this.#foldRow("悬停预览", [
-				// feat3: master switch greys the sub-rows when off (native disabled)
-				(() => {
-					const cb = $el("input", { type: "checkbox" });
-					cb.checked = Config.get("wikiHover", "true") !== "false";
-					const sub = [
-						this.#boolRow("显示预览图", "wikiHoverImg", "true", "悬停 wiki 链接时预览卡显示该 tag 的示例图（0.25 秒防抖）"),
-						this.#comboRow("预览图尺寸", "wikiHoverImgSize", [["small", "小图"], ["large", "大图"]], "small"),
-						this.#boolRow("显示文字摘要", "wikiHoverText", "true", "预览卡里的正文摘要开关；图与摘要都关时卡只留标题与计数"),
-					];
-					const grey = () => sub.forEach((r) => r.querySelectorAll("input,select").forEach((c) => { c.disabled = !cb.checked; }));
-					cb.onchange = () => { this.#set("wikiHover", cb.checked); grey(); };
-					grey();
-					return $el("div.dbtags-ac-styler-row", {}, [this.#lab("启用预览卡", "wikiHover", "总开关：关＝悬停链接不弹预览卡（保留系统小提示）"), cb]);
-				})(),
-				this.#boolRow("显示预览图", "wikiHoverImg", "true", "悬停 wiki 链接时预览卡显示该 tag 的示例图（0.25 秒防抖）"),
-				this.#comboRow("预览图尺寸", "wikiHoverImgSize", [["small", "小图"], ["large", "大图"]], "small"),
-				this.#boolRow("显示文字摘要", "wikiHoverText", "true", "预览卡里的正文摘要开关；图与摘要都关时卡只留标题与计数"),
-			]),
-			this.#boolRow("括号键导航", "bracketNav", "true"),
-		);
+		const gDisplay = this.#group("显示内容");
+		// feat2 rework: the hover-preview group must be visible under BOTH
+		// carriers (panel buried it inside cardRows; user: 悬浮窗没有), and
+		// option labels stay plain (user: 不要"秒出"字样)
+		const hoverFold = this.#foldRow("悬停预览", [
+			// feat3: master switch greys the sub-rows when off (native disabled)
+			(() => {
+				const cb = $el("input", { type: "checkbox" });
+				cb.checked = Config.get("wikiHover", "true") !== "false";
+				const sub = [
+					this.#boolRow("显示预览图", "wikiHoverImg", "true", "悬停 wiki 链接时预览卡显示该 tag 的示例图（0.25 秒防抖）"),
+					this.#comboRow("预览图尺寸", "wikiHoverImgSize", [["small", "小图"], ["large", "大图"]], "small"),
+					this.#boolRow("显示文字摘要", "wikiHoverText", "true", "预览卡里的正文摘要开关；图与摘要都关时卡只留标题与计数"),
+				];
+				const grey = () => sub.forEach((r) => r.querySelectorAll("input,select").forEach((c) => { c.disabled = !cb.checked; }));
+				cb.onchange = () => { this.#set("wikiHover", cb.checked); grey(); };
+				grey();
+				return $el("div.dbtags-ac-styler-row", {}, [this.#lab("启用预览卡", "wikiHover", "总开关：关＝悬停链接不弹预览卡（保留系统小提示）"), cb]);
+			})(),
+			this.#boolRow("显示预览图", "wikiHoverImg", "true", "悬停 wiki 链接时预览卡显示该 tag 的示例图（0.25 秒防抖）"),
+			this.#comboRow("预览图尺寸", "wikiHoverImgSize", [["small", "小图"], ["large", "大图"]], "small"),
+			this.#boolRow("显示文字摘要", "wikiHoverText", "true", "预览卡里的正文摘要开关；图与摘要都关时卡只留标题与计数"),
+		]);
+		gDisplay.append(cardRows, hudDisplayRows, hoverFold);
 		syncCarrier();
 		this.#fetchCard();
 		this.#imgpackCard();
+		this._pane = this.tabPanes.lora;
 		this.#loraCard();
+		this._pane = this.tabPanes.data;
 		const gDanger = this.#group("重置");
 		gDanger.append($el("button.dbtags-ac-styler-reset", {
 			textContent: "全部设置恢复默认（含自定义配色）",
@@ -7773,11 +7956,38 @@ class Styler {
 	/* v0.6.0 LoRA manager card: stats, scan/rescan, small-batch preview
 	   generation (default limit 5), parameter settings and a preview list. */
 	#loraCard() {
+		const gPanel = this.#group("面板与插入");
+		gPanel.append(
+			this.#comboRow("插入内容", "loraInsert", [
+				["trigger", "触发词"],
+				["trigger_all", "触发词 + 前 N tag"],
+				["a1111", "<lora:...>"],
+				["a1111+trigger", "<lora:...> + 触发词"],
+			], "trigger"),
+			this.#boolRow("悬浮 LoRA 面板（可收起）", "loraDock", "true"),
+			this.#boolRow("选中 LoRA 节点自动展开/收起", "loraDockAuto", "true"),
+			this.#boolRow("候选显示预览缩略图", "loraPreview", "true"),
+			this.#numRow("高频 tag 数 N", "loraTopN", 8),
+		);
+		const gStrength = this.#group("强度与步进");
+		gStrength.append(
+			this.#floatRow("LoRA 强度", "loraStrength", 0.8, 0, 2, 0.05),
+			this.#floatRow("滚轮步进", "loraWheelStep", 0.03, 0.001, 1, 0.01,
+				"平铺卡片和强度框上滚轮每格调整 LoRA 强度的步进（默认 0.03）"),
+			this.#floatRow("Shift 快调步进", "loraWheelFastStep", 0.5, 0.01, 2, 0.05,
+				"按住 Shift 滚轮时的快速步进（默认 0.5）"),
+		);
 		const g = this.#group("LoRA 资产库");
 		const hint = $el("div.dbtags-ac-styler-hint", { textContent: "正在扫描 LoRA…" });
 		const stats = $el("div.dbtags-ac-ip-stats", { textContent: "" });
 		const status = $el("div.dbtags-ac-lora-status", { textContent: "" });
 		const list = $el("div.dbtags-ac-lora-list");
+		const baseFilterSel = $el("select.dbtags-ac-lora-basefilter", { title: "按底模筛选 LoRA 列表" });
+		let loraBaseFilter = "";
+		const baseRow = $el("div.dbtags-ac-styler-row", {}, [
+			$el("span.dbtags-ac-styler-label", { textContent: "筛选底模" }),
+			baseFilterSel,
+		]);
 		const btnRescan = $el("button.dbtags-ac-ip-chip.dl", {
 			type: "button", textContent: "重新扫描",
 			title: "强制重扫 models/loras 的 safetensors 头",
@@ -7791,27 +8001,13 @@ class Styler {
 			title: "只停后续投递，当前这张跑完后卸载显存",
 		});
 		btnCancel.style.display = "none";
-		const rowBtns = $el("div.dbtags-ac-styler-row", {}, [btnRescan, btnGen, btnCancel]);
-		g.append(hint, stats, rowBtns, status, list);
+		const rowBtns = $el("div.dbtags-ac-styler-row", {}, [btnRescan]);
+		g.append(hint, stats, rowBtns, baseRow, list);
 
-		g.append(
-			this.#comboRow("插入内容", "loraInsert", [
-				["trigger", "触发词"],
-				["trigger_all", "触发词 + 前 N tag"],
-				["a1111", "<lora:...>"],
-				["a1111+trigger", "<lora:...> + 触发词"],
-			], "trigger"),
-			this.#floatRow("LoRA 强度", "loraStrength", 0.8, 0, 2, 0.05),
-			this.#floatRow("滚轮步进", "loraWheelStep", 0.03, 0.001, 1, 0.01,
-				"平铺卡片和强度框上滚轮每格调整 LoRA 强度的步进（默认 0.03）"),
-			this.#floatRow("Shift 快调步进", "loraWheelFastStep", 0.5, 0.01, 2, 0.05,
-				"按住 Shift 滚轮时的快速步进（默认 0.5）"),
-			this.#numRow("高频 tag 数 N", "loraTopN", 8),
-			this.#boolRow("候选显示预览缩略图", "loraPreview", "true"),
-			this.#boolRow("悬浮 LoRA 面板（可收起）", "loraDock", "true"),
-			this.#boolRow("选中 LoRA 节点自动展开/收起", "loraDockAuto", "true"),
-			this.#numRow("本次生成上限(0=全部)", "loraGenLimit", 5),
-		);
+		const gGen = this.#group("预览图生成");
+		gGen.append(this.#numRow("本次生成上限(0=全部)", "loraGenLimit", 5));
+		gGen.append($el("div.dbtags-ac-styler-row", {}, [btnGen, btnCancel]));
+		gGen.append(status);
 
 		const samplerSel = $el("select");
 		const schedulerSel = $el("select");
@@ -7841,7 +8037,7 @@ class Styler {
 			fillSel(ckptSel, opts.checkpoints || [], Config.get("loraGenCkpt", ""),
 				"自动（按 ss_sd_model_name 映射）");
 		});
-		g.append(this.#foldRow("预览图生成设置", [
+		gGen.append(this.#foldRow("预览图生成设置", [
 			this.#textRow("正向提示词", "loraGenPrompt",
 				"{trigger}, masterpiece, best quality, solo, upper body, looking at viewer, simple background",
 				"占位符：{trigger}=主触发词，{top_tags}=前 N 高频 tag"),
@@ -7856,13 +8052,44 @@ class Styler {
 			$el("div.dbtags-ac-styler-row", {}, [this.#lab("底模", "loraGenCkpt"), ckptSel]),
 		]));
 
+		let baseOptSig = "";
+		let lastLoraItems = [];
+		const syncBaseOptions = (items) => {
+			const counts = new Map();
+			for (const it of items) {
+				const k = loraBaseFilterKey(it);
+				counts.set(k, (counts.get(k) || 0) + 1);
+			}
+			if (loraBaseFilter && !counts.has(loraBaseFilter)) loraBaseFilter = "";
+			const rows = [["", `全部底模（${items.length}）`]];
+			for (const [k, n] of [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))) {
+				rows.push([k, `${loraBaseLabelByKey(k)}（${n}）`]);
+			}
+			const sig = rows.map(([k, t]) => `${k}\u0000${t}`).join("\u0001");
+			if (sig !== baseOptSig) {
+				baseOptSig = sig;
+				baseFilterSel.replaceChildren(...rows.map(([k, t]) => $el("option", { value: k, textContent: t })));
+			}
+			if (baseFilterSel.value !== loraBaseFilter) baseFilterSel.value = loraBaseFilter;
+		};
+		baseFilterSel.onchange = () => {
+			loraBaseFilter = baseFilterSel.value || "";
+			renderList(lastLoraItems);
+		};
 		const renderList = (items) => {
+			lastLoraItems = items;
+			syncBaseOptions(items);
 			list.replaceChildren();
 			if (!items.length) {
 				list.append($el("div.dbtags-ac-lora-empty", { textContent: "models/loras 里没有 LoRA" }));
 				return;
 			}
-			for (const it of items) {
+			const filtered = loraBaseFilter ? items.filter((it) => loraBaseFilterKey(it) === loraBaseFilter) : items;
+			if (!filtered.length) {
+				list.append($el("div.dbtags-ac-lora-empty", { textContent: "这个底模下没有 LoRA" }));
+				return;
+			}
+			for (const it of filtered) {
 				const card = $el("div.dbtags-ac-lora-card");
 				const thumb = it.preview
 					? $el("img.dbtags-ac-lora-card-img", { src: loraPreviewUrl(it), loading: "lazy", alt: "" })
@@ -7878,6 +8105,7 @@ class Styler {
 					it.epoch != null ? `e${it.epoch}` : "",
 					(it.versions || []).length > 1 ? `×${(it.versions || []).length}` : "",
 					it.preview ? "" : "无预览",
+					`底模 ${loraBaseLabel(it)}`,
 				].filter(Boolean).join(" · ");
 				const info = $el("div.dbtags-ac-lora-card-info", {}, [
 					$el("div.dbtags-ac-lora-card-name", { textContent: it.name, title: it.file }),
@@ -8074,7 +8302,7 @@ class Styler {
 	}
 
 	#fetchCard() {
-		const g = this.#group("预览图补全");
+		const g = this.#group("联网补图");
 		g.append(this.#boolRow("启用联网补图", "fetchImg", "true",
 			"详细页没有图时，从 Danbooru 取一张代表图并缓存在本地；关闭时完全不出网。"));
 		g.append(this.#comboRow("触发方式", "fetchTrigger", [
@@ -8158,7 +8386,7 @@ class Styler {
 	   unpacks straight into dataset/ (browser JS cannot write there); the old
 	   deep link stays as the fallback for servers without the route. ------ */
 	#imgpackCard() {
-		const g = this.#group("预览图");
+		const g = this.#group("示例图包");
 		const hint = $el("div.dbtags-ac-styler-hint", { textContent: "正在统计各分类图包…" });
 		g.append(hint);
 		void this.#imgpackFill(g, hint);
@@ -8544,7 +8772,7 @@ class Styler {
 	#wireDrag(head) {
 		let sx = 0, sy = 0, ox = 0, oy = 0, on = false;
 		head.addEventListener("pointerdown", (e) => {
-			if (e.target.closest("button")) return;
+			if (e.target.closest("button, input, select, textarea")) return;
 			on = true;
 			sx = e.clientX; sy = e.clientY;
 			ox = parseFloat(this.el.style.left) || 0;
@@ -8729,6 +8957,20 @@ class LoraDock {
 		this.filterRow = $el("div.dbtags-ac-loradock-filters", {}, [
 			this.filterAllBtn, this.filterFavBtn, this.filterActiveBtn,
 		]);
+		this.baseFilter = "";
+		this.baseSel = $el("select.dbtags-ac-loradock-base", {
+			title: "按底模筛选 LoRA",
+		});
+		this.baseSel.onclick = (e) => e.stopPropagation();
+		this.baseSel.onpointerdown = (e) => e.stopPropagation();
+		this.baseSel.onchange = () => {
+			this.baseFilter = this.baseSel.value || "";
+			this.renderList();
+		};
+		this.baseRow = $el("div.dbtags-ac-loradock-baserow", {}, [
+			$el("span.dbtags-ac-loradock-baselbl", { textContent: "底模" }),
+			this.baseSel,
+		]);
 		this.warnEl = $el("div.dbtags-ac-loradock-warn");
 		this.warnEl.style.display = "none";
 
@@ -8844,7 +9086,7 @@ class LoraDock {
 		this.resizeHandle = $el("div.dbtags-ac-loradock-resize", {
 			title: "拖动调整窗口大小",
 		});
-		this.panel.append(this.head, this.search, this.filterRow, this.warnEl, this.toolRow, this.list, this.resizeHandle);
+		this.panel.append(this.head, this.search, this.filterRow, this.baseRow, this.warnEl, this.toolRow, this.list, this.resizeHandle);
 		this.applyTileSize();
 		this.refreshBindUI();
 
@@ -9165,6 +9407,27 @@ class LoraDock {
 		else if (!this.hover) this.showPreview(this.filtered()[0] || null, { card: false });
 	}
 
+	refreshBaseFilter() {
+		if (!this.baseSel) return;
+		const counts = new Map();
+		for (const it of this.items) {
+			const k = loraBaseFilterKey(it);
+			counts.set(k, (counts.get(k) || 0) + 1);
+		}
+		if (this.baseFilter && !counts.has(this.baseFilter)) this.baseFilter = "";
+		const rows = [["", `全部底模（${this.items.length}）`]];
+		for (const [k, n] of [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))) {
+			rows.push([k, `${loraBaseLabelByKey(k)}（${n}）`]);
+		}
+		const sig = rows.map(([k, t]) => `${k}\u0000${t}`).join("\u0001");
+		if (this._baseOptSig !== sig) {
+			this._baseOptSig = sig;
+			this.baseSel.replaceChildren(...rows.map(([k, t]) => $el("option", { value: k, textContent: t })));
+		}
+		const want = this.baseFilter || "";
+		if (this.baseSel.value !== want) this.baseSel.value = want;
+	}
+
 	filtered() {
 		const kw = (this.search?.value || "").trim().toLowerCase();
 		const favOnly = this.filter === "fav";
@@ -9172,6 +9435,9 @@ class LoraDock {
 		let list = activeOnly ? this.activeItems()
 			: favOnly ? this.items.filter((it) => loraFavIs(it))
 			: this.items.slice();
+		if (this.baseFilter) {
+			list = list.filter((it) => loraBaseFilterKey(it) === this.baseFilter);
+		}
 		if (kw) {
 			list = list.filter((it) => {
 				const hay = [
@@ -10710,6 +10976,7 @@ class LoraDock {
 			this.filterActiveBtn.textContent = `已启用 ${activeCount}`;
 		}
 		this._activeFilterSig = this.filter === "active" ? this.activeFilterSig(node, slots) : null;
+		this.refreshBaseFilter();
 		const items = this.filtered();
 		this.list.replaceChildren();
 		if (!items.length) {
@@ -11127,9 +11394,11 @@ class LoraDock {
 			this._hoverImg = $el("img.dbtags-ac-loradock-hoverimg", { alt: "" });
 			this._hoverName = $el("span.dbtags-ac-loradock-hovername");
 			this._hoverTag = $el("span.dbtags-ac-loradock-hovertag");
+			this._hoverBase = $el("div.dbtags-ac-loradock-hoverbase");
 			this._hoverCard = $el("div.dbtags-ac-loradock-hovercard", {}, [
 				this._hoverImg,
 				$el("div.dbtags-ac-loradock-hovercap", {}, [this._hoverName, this._hoverTag]),
+				this._hoverBase,
 			]);
 			this._hoverImg.onerror = () => {
 				if (this._hoverCard) this._hoverCard.style.display = "none";
@@ -11148,6 +11417,11 @@ class LoraDock {
 		this._hoverName.textContent = lora.name || "";
 		this._hoverName.title = lora.name || "";
 		this._hoverTag.textContent = lora.epoch != null ? `e${lora.epoch} 预览` : "预览";
+		const baseTxt = `底模：${loraBaseLabel(lora)}`;
+		if (this._hoverBase) {
+			this._hoverBase.textContent = baseTxt;
+			this._hoverBase.title = baseTxt;
+		}
 		this._hoverCard.style.display = "flex";
 		this.positionHoverPreview();
 	}
@@ -11433,8 +11707,8 @@ function isNoteType(n) {
 		// (custom setting renderer): we draw a real push button in the panel.
 		app.ui.settings.addSetting({
 			id: ID + ".openStyler",
-			category: ["ComfyUI-Easy-DanWiki", "设置和外观"],
-			name: "打开设置和外观（主题/匹配/面板全部设置都在窗内）",
+			category: ["ComfyUI-Easy-DanWiki-CED", "设置和外观"],
+			name: "打开设置和外观",
 			type: () => {
 				const btn = $el("button.dbtags-settings-btn", {
 					type: "button",
