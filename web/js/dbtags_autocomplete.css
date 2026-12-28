@@ -1711,30 +1711,52 @@ html.dbtags-noblur .dbtags-ac-preview {
 /* HUD tab strip (browser-style pinned tabs) */
 
 
-/* collapsed HUD: a themed ball parked where the window was */
+/* collapsed HUD: a themed Wiki edge tab with the same look as the collapsed
+   LoRA tab (same size, radius, gradient background, shadow and typography) */
 .dbtags-ac-hud-ball {
 	position: fixed;
-	/* keep the collapsed ball on the same layer as the HUD window (over the styler) */
+	/* keep the collapsed Wiki tab on the same layer as the HUD window (over the styler) */
 	z-index: 10006;
-	width: 34px;
-	height: 34px;
-	display: flex;
+	display: inline-flex;
 	align-items: center;
 	justify-content: center;
-	border-radius: 50%;
-	background: rgba(var(--dbtags-ac-bg-rgb), var(--dbtags-ac-alpha));
+	gap: 6px;
+	min-width: 84px;
+	height: 38px;
+	padding: 0 15px;
+	border-radius: 12px;
 	border: 1px solid var(--dbtags-ac-border);
-	box-shadow: 0 4px 14px rgba(0, 0, 0, 0.38);
-	font-size: 16px;
-	line-height: 1;
-	cursor: pointer;
+	background: linear-gradient(180deg,
+		rgba(var(--dbtags-ac-bg-rgb), var(--dbtags-ac-alpha)),
+		rgba(var(--dbtags-ac-bg2-rgb), var(--dbtags-ac-alpha)));
+	color: var(--dbtags-ac-text);
+	box-shadow: 0 6px 18px rgba(0, 0, 0, 0.30), inset 0 1px 0 rgba(255, 255, 255, 0.25);
+	font-family: var(--dbtags-ac-family);
+	font-size: 13px;
+	line-height: 1.2;
+	font-weight: 700;
+	letter-spacing: 0.3px;
+	cursor: grab;
 	user-select: none;
-	transition: transform 0.12s ease, box-shadow 0.12s ease;
+	touch-action: none;
+	backdrop-filter: blur(4px);
+	transition: transform 0.12s ease, box-shadow 0.12s ease, opacity 0.12s ease;
+}
+
+.dbtags-ac-hud-ball svg {
+	width: 15px;
+	height: 15px;
+	flex: 0 0 15px;
+	color: var(--dbtags-ac-highlight);
 }
 
 .dbtags-ac-hud-ball:hover {
-	transform: scale(1.12);
-	box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+	transform: translateY(-2px);
+	box-shadow: 0 8px 22px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.3);
+}
+
+.dbtags-noblur .dbtags-ac-hud-ball {
+	backdrop-filter: none;
 }
 
 /* ================= tag groups (P19, v0.4.7) =================
@@ -2447,10 +2469,10 @@ button.dbtags-ac-ip-chip {
 	transform: none;
 	opacity: 0.92;
 }
-.dbtags-ac-loradock-tab::before {
-	content: "◈";
-	font-size: 15px;
-	margin-right: 0;
+.dbtags-ac-loradock-tab svg {
+	width: 15px;
+	height: 15px;
+	flex: 0 0 15px;
 	color: var(--dbtags-ac-highlight);
 }
 .dbtags-ac-loradock {

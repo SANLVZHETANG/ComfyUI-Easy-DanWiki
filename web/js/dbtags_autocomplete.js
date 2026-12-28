@@ -17,7 +17,7 @@ store actually changes (rebuild -> users re-fetch ~25MB by design); bump
 ASSET_V for any CSS/theming change (only ~66KB). Pure-js fixes need neither
 (ComfyUI serves this file itself with ETag/Last-Modified). */
 const DATA_V = "v0.4.7e";
-const ASSET_V = "a83";
+const ASSET_V = "a85";
 /* v0.5: image-POOL cache generation, decoupled from DATA_V (index).
    Every /dbtags/image URL carries &v=<IMG_V>; bump when the packs
    change (re-cuts, install-fixes, cache pollution) - pack refreshes
@@ -4789,11 +4789,13 @@ itself (with a small back stack). */
 let _hud = null;
 
 function hudFollow(tag, terms) {
-	if (_hud) _hud.show(tag, terms);
+	// a user-closed HUD (× / title-bar dblclick / right-click Wiki tab) stays
+	// closed while typing or hovering; only clicking the Wiki tab brings it back
+	if (_hud && !_hud.dismissed) _hud.show(tag, terms);
 }
 
 function hudFollowLora(lora, version) {
-	if (_hud) _hud.showLora(lora, version);
+	if (_hud && !_hud.dismissed) _hud.showLora(lora, version);
 }
 
 /* the completion popup closed WITHOUT typing: drop the preview, keep the
@@ -4965,7 +4967,7 @@ function hudSync() {
 		try {
 			_hud = new Hud();
 		} catch (e) {
-			console.error("[dbtags] 详情悬浮窗初始化失败（悬浮窗与小球都不会出现，请把此报错反馈）:", e);
+			console.error("[dbtags] 详情悬浮窗初始化失败（悬浮窗与 Wiki 标签都不会出现，请把此报错反馈）:", e);
 		}
 	} else if (!on && _hud) {
 		_hud.destroy();
@@ -4978,8 +4980,14 @@ function hudSync() {
 	if (_hud) _hud.syncGate();
 }
 
+/* shared edge-tab icons (LoRA + collapsed Wiki tab): crisp inline SVGs instead
+   of mismatched font glyphs / emoji */
+const EDGE_ICON_LORA = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.2 20.8 12 12 20.8 3.2 12 12 3.2Z"/><path d="M12 8.3 15.7 12 12 15.7 8.3 12 12 8.3Z" fill="currentColor" stroke="none"/></svg>';
+const EDGE_ICON_WIKI = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 6.6C10.3 5.3 8.1 4.6 4.9 4.6v13.2c3.2 0 5.4.7 7.1 2 1.7-1.3 3.9-2 7.1-2V4.6c-3.2 0-5.4.7-7.1 2Z"/><path d="M12 6.6v13.2"/></svg>';
+
 class Hud {
 	constructor() {
+		this.dismissed = false; // user closed the HUD: auto-follow stays off until expand()
 		this.preview = null; // live-follow slot: whatever the popup currently highlights
 		this.loraPreview = null; // v0.6.0: live LoRA detail (candidate hover)
 		this.loraVersion = null;
@@ -4987,6 +4995,8 @@ class Hud {
 		this.pins = []; //    tab list: real tag names
 		this.active = null; // "__preview__" or a pinned tag name
 		this._imgSeq = 0;
+		this._imgKey = ""; // tag + image-settings key already rendered (avoids reload flash)
+		this._fetchedCache = new Map(); // "tag|ratings" -> cached fetched-image URL
 		this.title = $el("span.dbtags-ac-hud-title");
 		this.title.style.cursor = "pointer";
 		this.title.title = "点击复制该 tag 到剪贴板";
@@ -4994,7 +5004,7 @@ class Hud {
 		this.count = $el("span.dbtags-ac-hud-count");
 		const close = $el("span.dbtags-ac-hud-x.dbtags-ac-hud-btn", {
 			textContent: "×",
-			title: "关闭（收进小球；点小球恢复；右键小球关闭）",
+			title: "关闭（收进 Wiki 标签；点它恢复；右键关闭）",
 		});
 		close.onclick = (e) => {
 			// stopPropagation: keep the raw click off any document-level handlers
@@ -5053,11 +5063,12 @@ class Hud {
 		// style from fix17/18 stays - only the row position changes
 		this.scroll = $el("div.dbtags-ac-hud-scroll", {}, [this.gm, this.img, this.imgph, this.zh, this.body]);
 		this.el = $el("div.dbtags-ac-hud.dbtags-ac-hud--empty", {}, [this.head, this.tabs, this.scroll]);
-		// collapsed form: a small ball parked where the window used to be
+		// collapsed form: a Wiki edge tab (same look as the collapsed LoRA tab),
+		// parked where the window used to be
 		this.ball = $el("div.dbtags-ac-hud-ball", {
-			textContent: "📖",
 			title: "点击展开详情悬浮窗（右键关闭）",
 		});
+		this.ball.innerHTML = EDGE_ICON_WIKI + "<span>Wiki</span>";
 		this.ball.style.display = "none";
 		this.ball.oncontextmenu = (e) => {
 			e.preventDefault();
@@ -5086,8 +5097,10 @@ class Hud {
 			const dy = e.clientY - sy;
 			if (Math.abs(dx) + Math.abs(dy) > 3) moved = true;
 			if (!moved) return;
-			this.ball.style.left = Math.min(Math.max(4, ox + dx), window.innerWidth - 40) + "px";
-			this.ball.style.top = Math.min(Math.max(4, oy + dy), window.innerHeight - 40) + "px";
+			const bw = this.ball.offsetWidth || 84;
+			const bh = this.ball.offsetHeight || 38;
+			this.ball.style.left = Math.min(Math.max(4, ox + dx), window.innerWidth - bw - 4) + "px";
+			this.ball.style.top = Math.min(Math.max(4, oy + dy), window.innerHeight - bh - 4) + "px";
 		});
 		const ballStop = () => {
 			if (!on) return;
@@ -5231,6 +5244,7 @@ class Hud {
 	(default, current view intact) or hide + blank the frame */
 	#close() {
 		if (this.collapsed()) return; // double-fire guard (× + bubbling dblclick)
+		this.dismissed = true; // user closed it: typing must not auto-reopen
 		if (Config.get("hudClose", "ball") === "ball") this.collapseToBall();
 		else {
 			this.#saveGeom();
@@ -5246,14 +5260,17 @@ class Hud {
 		this.#closeImgCard();
 		this.el.style.display = "none";
 		this.el.classList.add("dbtags-ac-hud--empty");
-		const x = Math.min(Math.max(4, parseFloat(this.el.style.left) || 4), window.innerWidth - 40);
-		const y = Math.min(Math.max(4, parseFloat(this.el.style.top) || 4), window.innerHeight - 40);
+		const bw = this.ball.offsetWidth || 84;
+		const bh = this.ball.offsetHeight || 38;
+		const x = Math.min(Math.max(4, parseFloat(this.el.style.left) || 4), window.innerWidth - bw - 4);
+		const y = Math.min(Math.max(4, parseFloat(this.el.style.top) || 4), window.innerHeight - bh - 4);
 		this.ball.style.left = x + "px";
 		this.ball.style.top = y + "px";
 		this.ball.style.display = "flex";
 	}
 
 	#hardClose() {
+		this.dismissed = true;
 		this.ball.style.display = "none";
 		this.sessionClosed();
 	}
@@ -5267,6 +5284,7 @@ class Hud {
 	}
 
 	expand() {
+		this.dismissed = false; // explicit reopen: follow candidates again
 		this.ball.style.display = "none";
 		this.el.style.display = "";
 		// the window opens where its ball was parked (clamped back on screen)
@@ -5632,6 +5650,7 @@ class Hud {
 		this.gm.replaceChildren();
 		this.gm.style.display = "none"; /* fix25: the group sheet must not carry the previous tag's belongs-to chips */
 		this._imgSeq++; // invalidate any in-flight image load
+		this._imgKey = "";
 		this.#closeImgCard();
 		this.img.onload = this.img.onerror = null;
 		this.img.onmouseenter = this.img.onmouseleave = this.img.onclick = null;
@@ -5672,6 +5691,7 @@ class Hud {
 			this.gm.style.display = "none"; /* fix26: the blank-frame branch leaked the previous tag's belongs-to chips */
 			this.body.replaceChildren();
 			this._imgSeq++; // invalidate any in-flight image load
+			this._imgKey = "";
 			this.#closeImgCard();
 			this.img.onload = this.img.onerror = null;
 			this.img.onmouseenter = this.img.onmouseleave = this.img.onclick = null;
@@ -5698,6 +5718,7 @@ class Hud {
 			this.#loadImage(tag);
 		} else {
 			this._imgSeq++; // invalidate any in-flight image load
+			this._imgKey = "";
 			this.#closeImgCard();
 			this.img.onload = this.img.onerror = null;
 			this.img.onmouseenter = this.img.onmouseleave = this.img.onclick = null;
@@ -5735,6 +5756,7 @@ class Hud {
 		this.gm.style.display = "none";
 		this.#closeImgCard();
 		this._hideImgHint();
+		this._imgKey = "lora|" + (lora.file || lora.name || "") + "|" + ((version && (version.file || version.epoch)) || "");
 		const my = ++this._imgSeq;
 		const url = loraPreviewUrl(lora);
 		const pseudo = { name: lora.name, post_count: null };
@@ -5856,6 +5878,24 @@ class Hud {
 	}
 
 	#loadImage(tag) {
+		// re-rendering the same tag (every keystroke follows the same preview)
+		// must not reset the <img> / placeholder, otherwise cached or local
+		// images flash back to "正在检查缓存…" each time
+		const imgKey = [
+			tag.name,
+			Config.get("hudImg", "true"),
+			Config.get("hudImgMode", Config.get("imgMode", "large")),
+			Config.get("hudImgPrior", "false"),
+			Config.get("fetchImg", "true"),
+			Config.get("fetchTrigger", "click"),
+			Config.get("fetchRatings", "general,sensitive,questionable,explicit"),
+		].join("|");
+		if (this._imgKey === imgKey) {
+			this.syncLayout();
+			if (this._imgShown) this.#fitImg();
+			return;
+		}
+		this._imgKey = imgKey;
 		this.#closeImgCard();
 		this._hideImgHint();
 		if (!tag.images || !tag.images.length) {
@@ -5915,6 +5955,12 @@ class Hud {
 			return;
 		}
 		const trigger = Config.get("fetchTrigger", "click");
+		const ratings = Config.get("fetchRatings", "general,sensitive,questionable,explicit") || "general,sensitive,questionable,explicit";
+		const cachedUrl = this._fetchedCache.get(tag.name + "|" + ratings);
+		if (cachedUrl) {
+			void this.#showHudFetched(tag, cachedUrl);
+			return;
+		}
 		this.imgph.style.display = "";
 		this._imgShown = false;
 		this.syncLayout();
@@ -5961,6 +6007,8 @@ class Hud {
 
 	#showHudFetched(tag, url) {
 		this._hudFetching = false;
+		const ratings = Config.get("fetchRatings", "general,sensitive,questionable,explicit") || "general,sensitive,questionable,explicit";
+		this._fetchedCache.set(tag.name + "|" + ratings, url);
 		const my = ++this._imgSeq;
 		const alive = () => this._imgSeq === my && this.el.isConnected
 			&& this.#current() && this.#current().name === tag.name;
@@ -6571,7 +6619,7 @@ const HELP = {
 	showLinks: "在详情底部显示相关标签的跳转胶囊（可点着连续浏览）。",
 	navMode: "点跳转链接时：分栏展开＝右侧新开一栏并排看；替换当前栏＝在原栏内替换内容。",
 	hudOnType: "确认输入一个候选词后，悬浮窗怎么处理：\n清空详细页 —— 清掉标签与预览，悬浮窗变成空白页。\n保留当前详细页 —— 停留在刚输入的那个词的释义页，其它已固定标签不动。",
-	hudClose: "点击 × 关闭悬浮窗时：变为悬浮球＝缩成一颗小球、点小球恢复原画面；直接关闭＝彻底关掉，下次输入时再出现。",
+	hudClose: "点击 × 关闭悬浮窗时：变为 Wiki 标签＝缩成一个小标签、点它恢复原画面；直接关闭＝彻底关掉不显示标签。两种关闭后继续打字都不会自动弹回来（点 Wiki 标签或刷新页面恢复）。",
 	hudDblCloseAll: "双击任意标签页 = 关闭所有标签页、悬浮窗清空成空白页；关 = 双击只是切换标签。",
 	hudImgMode: "大图＝悬浮窗内直接铺示例图；缩略图＝显示小图。两种模式下鼠标移到图上会立即显示「查看大图」，停留约 0.2 秒自动弹出原尺寸大图卡（移开或 Esc 关闭，点击图也可打开）。",
 	wikiHoverImg: "悬停在 wiki 正文或候选列表的链接上时，预览卡会先显示该 tag 的示例图再给摘要；关闭后只显示文字预览。",
@@ -6794,7 +6842,14 @@ class Styler {
 
 	#hideHudPreview() {
 		this._hudDemoTag = null;
-		if (_hud) { _hud.sessionClosed(); _hud.el.style.display = "none"; _hud.syncGate?.(true); }
+		if (_hud) {
+			_hud.sessionClosed();
+			_hud.el.style.display = "none";
+			// the live preview hid the parked Wiki tab; if the user had closed
+			// the HUD before opening settings, put that tab back
+			if (_hud.dismissed && Config.get("hudClose", "ball") === "ball") _hud.ball.style.display = "flex";
+			_hud.syncGate?.(true);
+		}
 	}
 
 	/* every control write funnels through here: store -> re-apply -> live everywhere */
@@ -7420,9 +7475,9 @@ class Styler {
 			$el("button.dbtags-ac-styler-btn", { textContent: labelText, title: "取消独立设置，跟随候选列表", onclick }),
 		]);
 		hudBehaviorRows.append(
-			this.#boolRow("只在编辑提示词时候显示悬浮窗", "hudEditOnly", "false", "开启后：只有焦点在提示词输入框（正在编辑提示词）时悬浮窗才显示；点到画布、设置等其它地方自动隐藏（悬浮球也一起隐藏），回到提示词框时恢复原样；鼠标停在悬浮窗上或操作悬浮窗时保持显示；从候选列表移到悬浮窗（经过中间画布）也会保持显示。"),
+			this.#boolRow("只在编辑提示词时候显示悬浮窗", "hudEditOnly", "false", "开启后：只有焦点在提示词输入框（正在编辑提示词）时悬浮窗才显示；点到画布、设置等其它地方自动隐藏（Wiki 标签也一起隐藏），回到提示词框时恢复原样；鼠标停在悬浮窗上或操作悬浮窗时保持显示；从候选列表移到悬浮窗（经过中间画布）也会保持显示。"),
 			this.#comboRow("输入候选词后", "hudOnType", [["clear", "清空详细页（变空白）"], ["keep", "保留当前详细页"]], "clear"),
-			this.#comboRow("点击X时", "hudClose", [["ball", "变为悬浮球"], ["clear", "直接关闭"]], "ball"),
+			this.#comboRow("点击X时", "hudClose", [["ball", "变为 Wiki 标签"], ["clear", "直接关闭"]], "ball"),
 			this.#boolRow("双击标签页关闭所有标签页", "hudDblCloseAll", "false"),
 		);
 		hudDisplayRows.append(
@@ -8854,9 +8909,9 @@ class LoraDock {
 		// collapsed edge tab
 		this.tab = $el("button.dbtags-ac-loradock-tab", {
 			type: "button",
-			textContent: "LoRA",
 			title: "LoRA 快速加载（Ctrl+Alt+L）点击展开",
 		});
+		this.tab.innerHTML = EDGE_ICON_LORA + "<span>LoRA</span>";
 		this.tab.onclick = () => {
 			if (this._skipTabClick) {
 				this._skipTabClick = false;

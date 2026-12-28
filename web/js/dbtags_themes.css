@@ -46,6 +46,7 @@
 :root.dbtags-theme-retro-apple .dbtags-ac-hud ,
 :root.dbtags-theme-retro-apple .dbtags-ac-loradock ,
 :root.dbtags-theme-retro-apple .dbtags-ac-loradock-tab ,
+:root.dbtags-theme-retro-apple .dbtags-ac-hud-ball ,
 :root.dbtags-theme-retro-apple .dbtags-ac-imgcard {
 	border: 1px solid var(--dbtags-ac-border);
 	border-radius: 0;
@@ -123,6 +124,7 @@
 :root.dbtags-theme-winxp .dbtags-ac-hud ,
 :root.dbtags-theme-winxp .dbtags-ac-loradock ,
 :root.dbtags-theme-winxp .dbtags-ac-loradock-tab ,
+:root.dbtags-theme-winxp .dbtags-ac-hud-ball ,
 :root.dbtags-theme-winxp .dbtags-ac-imgcard {
 	border: 1px solid #7a9cd3;
 	border-radius: 4px;
@@ -178,6 +180,7 @@
 :root.dbtags-theme-winxp-olive .dbtags-ac-hud ,
 :root.dbtags-theme-winxp-olive .dbtags-ac-loradock ,
 :root.dbtags-theme-winxp-olive .dbtags-ac-loradock-tab ,
+:root.dbtags-theme-winxp-olive .dbtags-ac-hud-ball ,
 :root.dbtags-theme-winxp-olive .dbtags-ac-imgcard {
 	border: 1px solid #8aa552;
 	border-radius: 4px;
@@ -229,6 +232,7 @@
 :root.dbtags-theme-winxp-silver .dbtags-ac-hud ,
 :root.dbtags-theme-winxp-silver .dbtags-ac-loradock ,
 :root.dbtags-theme-winxp-silver .dbtags-ac-loradock-tab ,
+:root.dbtags-theme-winxp-silver .dbtags-ac-hud-ball ,
 :root.dbtags-theme-winxp-silver .dbtags-ac-imgcard {
 	border: 1px solid #9caec2;
 	border-radius: 4px;
@@ -280,6 +284,7 @@
 :root.dbtags-theme-winxp-classic .dbtags-ac-hud ,
 :root.dbtags-theme-winxp-classic .dbtags-ac-loradock ,
 :root.dbtags-theme-winxp-classic .dbtags-ac-loradock-tab ,
+:root.dbtags-theme-winxp-classic .dbtags-ac-hud-ball ,
 :root.dbtags-theme-winxp-classic .dbtags-ac-imgcard {
 	border: 2px solid;
 	border-color: #ffffff #404040 #404040 #ffffff;
@@ -334,6 +339,7 @@
 :root.dbtags-theme-modern .dbtags-ac-hud ,
 :root.dbtags-theme-modern .dbtags-ac-loradock ,
 :root.dbtags-theme-modern .dbtags-ac-loradock-tab ,
+:root.dbtags-theme-modern .dbtags-ac-hud-ball ,
 :root.dbtags-theme-modern .dbtags-ac-imgcard,
 :root.dbtags-theme-modern .dbtags-ac-styler {
 	border-radius: 8px;
@@ -376,6 +382,7 @@
 :root.dbtags-theme-modern-dark .dbtags-ac-hud ,
 :root.dbtags-theme-modern-dark .dbtags-ac-loradock ,
 :root.dbtags-theme-modern-dark .dbtags-ac-loradock-tab ,
+:root.dbtags-theme-modern-dark .dbtags-ac-hud-ball ,
 :root.dbtags-theme-modern-dark .dbtags-ac-imgcard,
 :root.dbtags-theme-modern-dark .dbtags-ac-styler {
 	border-radius: 8px;
@@ -416,6 +423,7 @@
 :root.dbtags-theme-eye-care .dbtags-ac-hud ,
 :root.dbtags-theme-eye-care .dbtags-ac-loradock ,
 :root.dbtags-theme-eye-care .dbtags-ac-loradock-tab ,
+:root.dbtags-theme-eye-care .dbtags-ac-hud-ball ,
 :root.dbtags-theme-eye-care .dbtags-ac-imgcard,
 :root.dbtags-theme-eye-care .dbtags-ac-styler {
 	border-radius: 6px;
@@ -459,6 +467,7 @@
 :root.dbtags-theme-eye-care-dark .dbtags-ac-hud ,
 :root.dbtags-theme-eye-care-dark .dbtags-ac-loradock ,
 :root.dbtags-theme-eye-care-dark .dbtags-ac-loradock-tab ,
+:root.dbtags-theme-eye-care-dark .dbtags-ac-hud-ball ,
 :root.dbtags-theme-eye-care-dark .dbtags-ac-imgcard,
 :root.dbtags-theme-eye-care-dark .dbtags-ac-styler {
 	border-radius: 6px;
@@ -502,6 +511,7 @@
 :root.dbtags-theme-nord .dbtags-ac-hud ,
 :root.dbtags-theme-nord .dbtags-ac-loradock ,
 :root.dbtags-theme-nord .dbtags-ac-loradock-tab ,
+:root.dbtags-theme-nord .dbtags-ac-hud-ball ,
 :root.dbtags-theme-nord .dbtags-ac-imgcard {
 	border: 1px solid var(--dbtags-ac-border);
 	border-radius: 8px;
@@ -545,6 +555,7 @@
 :root.dbtags-theme-solarized .dbtags-ac-hud ,
 :root.dbtags-theme-solarized .dbtags-ac-loradock ,
 :root.dbtags-theme-solarized .dbtags-ac-loradock-tab ,
+:root.dbtags-theme-solarized .dbtags-ac-hud-ball ,
 :root.dbtags-theme-solarized .dbtags-ac-imgcard {
 	border: 1px solid var(--dbtags-ac-border);
 	border-radius: 6px;
