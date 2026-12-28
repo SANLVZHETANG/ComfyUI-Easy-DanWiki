@@ -138,4 +138,4 @@ TAG 与 Wiki 数据来源于 **Danbooru 快照**，快照时间：
 
 ## 📄 License
 
-MIT
+[MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)（来源：[the-shop/mitnc](https://github.com/the-shop/mitnc) 的第一版协议）
