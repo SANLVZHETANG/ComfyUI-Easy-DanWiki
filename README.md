@@ -6,13 +6,15 @@
 >
 > **ComfyUI-Easy-DanWiki** 在 [ComfyUI-Custom-Scripts](https://github.com/pythongosssss/ComfyUI-Custom-Scripts) 的 TAG 自动补全功能基础上，加入了 **Danbooru Wiki 详情悬浮窗** 和 **LoRA 工作流**：选 TAG 的同时在独立小窗里看释义、示例图和标签组，还能管理 LoRA、抽卡、套用预设、生成预览图。
 
+📖 **[使用指南](docs/user-guide/README.md)**：配真实界面截图，从补全选词、示例图到 LoRA 面板逐项说明。
+
 ## ✨ 功能
 
 ### 🔍 TAG 自动补全 + 详情悬浮窗
 
 输入 TAG 自动出候选，选中即在**独立悬浮小窗**里查看 Danbooru Wiki 释义、示例图和所属标签组。
 
-* 悬浮窗可拖动、缩放、收成小球，能同时开多个标签页
+* 悬浮窗可拖动、缩放、收成屏幕边的 Wiki 标签，能同时开多个标签页
 * 双击标签页一键关闭全部；悬停示例图看大图，悬停链接看预览卡
 * 点顶栏名字复制标签名，`＋` 把当前标签加进输入框
 * 中 / 英 / 拼音 / 别名都能搜，候选直接带中文名和热度
